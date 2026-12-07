@@ -39,6 +39,14 @@ type Order = {
   item_id: string | null;
   notes: string | null;
   item_note?: string | null;
+  po_number?: string | null;
+  shipping_tracking_number?: string | null;
+  order_details_updated_at?: string | null;
+  order_details_updated_by?: string | null;
+  follow_up_acknowledged_at?: string | null;
+  follow_up_acknowledged_by?: string | null;
+  issue_acknowledged_at?: string | null;
+  issue_acknowledged_by?: string | null;
   last_follow_up_note?: string | null;
   last_follow_up_by?: string | null;
   last_follow_up_at?: string | null;
@@ -196,6 +204,11 @@ export default function OrderHistoryPage() {
   const [issueOrder, setIssueOrder] = useState<Order | null>(null);
   const [issueNote, setIssueNote] = useState("");
   const [issueSaving, setIssueSaving] = useState(false);
+  const [detailsOrder, setDetailsOrder] = useState<Order | null>(null);
+  const [poNumber, setPoNumber] = useState("");
+  const [trackingNumber, setTrackingNumber] = useState("");
+  const [detailsSaving, setDetailsSaving] = useState(false);
+  const [acknowledgementSaving, setAcknowledgementSaving] = useState<string | null>(null);
 
   const [today,setToday]=useState(()=>deliveryDay(centerDate.format(Date.now())));
   useEffect(()=>{const tick=()=>setToday(deliveryDay(centerDate.format(Date.now()))); const timer=setInterval(tick,60000); window.addEventListener("focus",tick);return()=>{clearInterval(timer);window.removeEventListener("focus",tick);};},[]);
@@ -278,6 +291,8 @@ export default function OrderHistoryPage() {
         (o.reference_number || "").toLowerCase().includes(q) ||
         (o.requested_by || "").toLowerCase().includes(q) ||
         (o.notes || "").toLowerCase().includes(q) ||
+        (o.po_number || "").toLowerCase().includes(q) ||
+        (o.shipping_tracking_number || "").toLowerCase().includes(q) ||
         (o.item_note || "").toLowerCase().includes(q) ||
         (o.receipt_exception_type || "").toLowerCase().includes(q) ||
         (o.receipt_exception_note || "").toLowerCase().includes(q)
@@ -616,6 +631,61 @@ This does NOT add ${qtyThisDelivery} to the inventory count. Use “Add to Inven
     }
   }
 
+
+  function openOrderDetails(order: Order) {
+    setDetailsOrder(order);
+    setPoNumber(order.po_number || "");
+    setTrackingNumber(order.shipping_tracking_number || "");
+  }
+
+  async function saveOrderDetails() {
+    if (!detailsOrder || detailsSaving) return;
+    setDetailsSaving(true);
+    try {
+      const { data:{ session } } = await supabase.auth.getSession();
+      if (!session) throw new Error("Please sign in again.");
+      const response = await fetch("/api/orders/details", {
+        method:"POST",
+        headers:{ "Content-Type":"application/json", Authorization:`Bearer ${session.access_token}` },
+        body:JSON.stringify({ order_id:detailsOrder.id, po_number:poNumber, shipping_tracking_number:trackingNumber }),
+      });
+      const json = await response.json();
+      if (!response.ok || !json.ok) throw new Error(json.error || "Could not save the order numbers");
+      ++historyVersion.current;
+      setOrders(prev=>prev.map(order=>order.id===detailsOrder.id ? {...order,...json.order} : order));
+      setDetailsOrder(null);
+      alert("PO and shipping information saved with this order.");
+    } catch (error) {
+      alert(error instanceof Error ? error.message : "Could not save the order numbers");
+    } finally {
+      setDetailsSaving(false);
+    }
+  }
+
+  async function acknowledgeOrder(order: Order, kind: "FOLLOW_UP" | "ISSUE") {
+    const key=`${order.id}:${kind}`;
+    if (acknowledgementSaving) return;
+    setAcknowledgementSaving(key);
+    try {
+      const { data:{ session } }=await supabase.auth.getSession();
+      if (!session) throw new Error("Please sign in again.");
+      const response=await fetch("/api/orders/acknowledge", {
+        method:"POST",
+        headers:{ "Content-Type":"application/json", Authorization:`Bearer ${session.access_token}` },
+        body:JSON.stringify({ order_id:order.id, kind }),
+      });
+      const json=await response.json();
+      if (!response.ok || !json.ok) throw new Error(json.error || "Could not save acknowledgment");
+      ++historyVersion.current;
+      setOrders(prev=>prev.map(row=>row.id===order.id ? {...row,...json.order} : row));
+      alert(kind==="ISSUE" ? "Issue acknowledged." : "Follow-up acknowledged.");
+    } catch (error) {
+      alert(error instanceof Error ? error.message : "Could not save acknowledgment");
+    } finally {
+      setAcknowledgementSaving(null);
+    }
+  }
+
   async function markAsIssue() {
     if (!issueOrder || issueSaving) return;
     const note = issueNote.trim();
@@ -657,10 +727,12 @@ This does NOT add ${qtyThisDelivery} to the inventory count. Use “Add to Inven
         issue_reported_by: null,
         issue_reported_at: null,
         issue_previous_status: null,
+        issue_acknowledged_at: null,
+        issue_acknowledged_by: null,
       }).eq("id", order.id).select("id").single();
       if (error) throw error;
       ++historyVersion.current;
-      setOrders(prev => prev.map(row => row.id === order.id ? { ...row, status:restoredStatus, issue_note:null, issue_reported_by:null, issue_reported_at:null, issue_previous_status:null } : row));
+      setOrders(prev => prev.map(row => row.id === order.id ? { ...row, status:restoredStatus, issue_note:null, issue_reported_by:null, issue_reported_at:null, issue_previous_status:null, issue_acknowledged_at:null, issue_acknowledged_by:null } : row));
     } catch (error) {
       alert(`Could not resolve this issue: ${error instanceof Error ? error.message : "Unknown error"}`);
     } finally {
@@ -689,6 +761,8 @@ This does NOT add ${qtyThisDelivery} to the inventory count. Use “Add to Inven
         last_follow_up_by:json.follow_up.sent_by,
         last_follow_up_at:json.follow_up.sent_at,
         follow_up_count:json.follow_up.count,
+        follow_up_acknowledged_at:null,
+        follow_up_acknowledged_by:null,
       } : o));
       setFollowUpId(null);
       setFollowUpNote("");
@@ -788,6 +862,23 @@ This does NOT add ${qtyThisDelivery} to the inventory count. Use “Add to Inven
       <style dangerouslySetInnerHTML={{ __html: CSS }} />
       <div className="root">
         <div className="wrap">
+          {detailsOrder && createPortal((
+            <div style={{position:"fixed",inset:0,zIndex:1000,background:"rgba(2,6,23,.82)",display:"grid",placeItems:"center",padding:16}} onClick={()=>{if(!detailsSaving)setDetailsOrder(null);}}>
+              <div style={{width:"min(430px,100%)",background:"#111827",border:"1px solid rgba(96,165,250,.35)",borderRadius:18,padding:18,boxShadow:"0 24px 70px rgba(0,0,0,.55)"}} onClick={event=>event.stopPropagation()}>
+                <div style={{fontSize:18,fontWeight:900,marginBottom:4}}>Order Numbers</div>
+                <div style={{fontSize:13,color:"#cbd5e1",marginBottom:16}}>{detailsOrder.item_name}</div>
+                <label style={{display:"block",fontSize:11,fontWeight:900,color:"#93c5fd",marginBottom:5}}>PO NUMBER</label>
+                <input className="inp" value={poNumber} maxLength={120} onChange={event=>setPoNumber(event.target.value)} placeholder="Enter purchase order number" style={{width:"100%",marginBottom:12}} />
+                <label style={{display:"block",fontSize:11,fontWeight:900,color:"#93c5fd",marginBottom:5}}>SHIPPING / TRACKING NUMBER</label>
+                <input className="inp" value={trackingNumber} maxLength={120} onChange={event=>setTrackingNumber(event.target.value)} placeholder="Enter shipping or tracking number" style={{width:"100%",marginBottom:8}} />
+                <p style={{fontSize:11,color:"#94a3b8",lineHeight:1.5}}>These numbers stay attached to this specific order and can be found using the search box.</p>
+                <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:9}}>
+                  <button type="button" className="received-only-btn" style={{background:"#334155"}} disabled={detailsSaving} onClick={()=>setDetailsOrder(null)}>Cancel</button>
+                  <button type="button" className="ordered-btn" style={{gridColumn:"auto"}} disabled={detailsSaving} onClick={saveOrderDetails}>{detailsSaving?"Saving…":"Save Numbers"}</button>
+                </div>
+              </div>
+            </div>
+          ),document.body)}
           {receivingOrder && createPortal((
             <div style={{position:"fixed",inset:0,zIndex:1000,background:"rgba(2,6,23,.82)",display:"grid",placeItems:"center",padding:16}} onClick={()=>{if(!receiveSaving)setReceivingOrder(null);}}>
               <div style={{width:"min(430px,100%)",maxHeight:"calc(100vh - 32px)",overflowY:"auto",background:"#111827",border:"1px solid rgba(248,113,113,.28)",borderRadius:18,padding:18,boxShadow:"0 24px 70px rgba(0,0,0,.55)"}} onClick={event=>event.stopPropagation()}>
@@ -976,6 +1067,11 @@ This does NOT add ${qtyThisDelivery} to the inventory count. Use “Add to Inven
                       Requested estimate: {order.requested_total != null ? `$${Number(order.requested_total).toFixed(2)}` : "Cost unknown"} · Ordered: {order.ordered_total != null ? `$${Number(order.ordered_total).toFixed(2)}` : "Cost unknown"}<br />
                       Received cost recorded: ${Number(order.received_spend || 0).toFixed(2)}{Number(order.received_estimated_qty)>0 ? " (includes ordered-price estimates)" : ""}{Number(order.received_unpriced_qty)>0 ? ` · ${order.received_unpriced_qty} received units have unknown cost` : ""}
                     </div>
+                    <div style={{marginTop:9,padding:"9px 10px",border:"1px solid rgba(96,165,250,.25)",borderRadius:8,background:"rgba(30,64,175,.09)",fontSize:12,lineHeight:1.55,color:"#cbd5e1"}}>
+                      <strong style={{color:"#93c5fd"}}>PO #:</strong> {order.po_number || "Not entered"}<br />
+                      <strong style={{color:"#93c5fd"}}>Shipping / Tracking #:</strong> {order.shipping_tracking_number || "Not entered"}
+                      {!isAndrea && <button type="button" onClick={()=>openOrderDetails(order)} style={{display:"block",marginTop:7,border:"1px solid rgba(96,165,250,.35)",borderRadius:7,background:"rgba(37,99,235,.18)",color:"#bfdbfe",padding:"7px 10px",fontWeight:800,cursor:"pointer"}}>{order.po_number||order.shipping_tracking_number?"Edit Order Numbers":"Add PO / Shipping Numbers"}</button>}
+                    </div>
                     {order.item_note && !["RECEIVED","CANCELLED"].includes(order.status) && (
                       <div style={{ fontSize:13, color:"#dbeafe", marginTop:10, marginBottom:10, background:"rgba(30,64,175,.2)", border:"2px solid rgba(96,165,250,.65)", borderRadius:9, padding:"10px 11px", lineHeight:1.5 }}>
                         <div style={{fontSize:10,fontWeight:900,color:"#93c5fd",letterSpacing:".7px",textTransform:"uppercase",marginBottom:4}}>📦 Item / Box Information — Please Read</div>
@@ -1008,12 +1104,22 @@ This does NOT add ${qtyThisDelivery} to the inventory count. Use “Add to Inven
                       <div style={{fontSize:12,color:"#fed7aa",marginTop:8,background:"rgba(249,115,22,.1)",border:"1px solid rgba(249,115,22,.3)",borderRadius:7,padding:"8px 9px",lineHeight:1.45}}>
                         ⚠️ <strong>Issue:</strong> {order.issue_note}
                         {order.issue_reported_at && <><br /><span style={{color:"#94a3b8"}}>{order.issue_reported_by || "Staff"} · {formatTime(order.issue_reported_at)}</span></>}
+                        {order.issue_acknowledged_at ? (
+                          <><br /><span style={{color:"#6ee7b7"}}>✓ Acknowledged by {order.issue_acknowledged_by || "Kaya"} · {formatTime(order.issue_acknowledged_at)}</span></>
+                        ) : (
+                          <><br /><span style={{color:"#fcd34d"}}>Waiting for Kaya to acknowledge</span>{isKaya && <button type="button" disabled={acknowledgementSaving===`${order.id}:ISSUE`} onClick={()=>acknowledgeOrder(order,"ISSUE")} style={{display:"block",marginTop:7,border:0,borderRadius:7,background:"#059669",color:"#fff",padding:"8px 11px",fontWeight:900,cursor:"pointer"}}>{acknowledgementSaving===`${order.id}:ISSUE`?"Saving…":"✓ I Acknowledge This Issue"}</button>}</>
+                        )}
                       </div>
                     )}
                     {order.last_follow_up_note && order.last_follow_up_at && (
                       <div style={{ fontSize:11, color:"#d8b4fe", marginTop:8, background:"rgba(168,85,247,0.08)", border:"1px solid rgba(168,85,247,0.25)", borderRadius:7, padding:"7px 9px", lineHeight:1.45 }}>
                         💬 <strong>Last follow-up:</strong> {order.last_follow_up_note}<br />
                         <span style={{ color:"#64748b" }}>{order.last_follow_up_by || "Staff"} · {formatTime(order.last_follow_up_at)}{(order.follow_up_count || 0) > 1 ? ` · ${order.follow_up_count} follow-ups` : ""}</span>
+                        {order.follow_up_acknowledged_at ? (
+                          <><br /><span style={{color:"#6ee7b7"}}>✓ Acknowledged by {order.follow_up_acknowledged_by || "Kaya"} · {formatTime(order.follow_up_acknowledged_at)}</span></>
+                        ) : (
+                          <><br /><span style={{color:"#fcd34d"}}>Waiting for Kaya to acknowledge</span>{isKaya && <button type="button" disabled={acknowledgementSaving===`${order.id}:FOLLOW_UP`} onClick={()=>acknowledgeOrder(order,"FOLLOW_UP")} style={{display:"block",marginTop:7,border:0,borderRadius:7,background:"#059669",color:"#fff",padding:"8px 11px",fontWeight:900,cursor:"pointer"}}>{acknowledgementSaving===`${order.id}:FOLLOW_UP`?"Saving…":"✓ I Acknowledge This Follow-Up"}</button>}</>
+                        )}
                       </div>
                     )}
 
