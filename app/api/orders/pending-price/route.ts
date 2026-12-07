@@ -21,7 +21,7 @@ export async function POST(request:Request){
     if(!/^[0-9a-f-]{36}$/i.test(orderId))return NextResponse.json({ok:false,error:"Choose a Pending order"},{status:400});
     if(!Number.isFinite(price)||price<=0||price>10000000)return NextResponse.json({ok:false,error:"Enter a positive price per order count unit"},{status:400});
 
-    const {data,error}=await supabaseAdmin.rpc("save_pending_order_item_price",{p_order_id:orderId,p_price:price});
+    const {data,error}=await supabaseAdmin.rpc("save_pending_order_working_price",{p_order_id:orderId,p_price:price});
     if(error)throw error;
     const order=Array.isArray(data)?data[0]:data;
     if(!order)return NextResponse.json({ok:false,error:"The price was not saved"},{status:409});
