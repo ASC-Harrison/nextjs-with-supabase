@@ -114,6 +114,8 @@ export async function POST(req: Request) {
         last_follow_up_by:senderName,
         last_follow_up_at:sentAt,
         follow_up_count:count,
+        follow_up_acknowledged_at:null,
+        follow_up_acknowledged_by:null,
       })
       .eq("id", order.id);
     if (updateError) throw updateError;
