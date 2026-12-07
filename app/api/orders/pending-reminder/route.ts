@@ -136,6 +136,8 @@ export async function POST(request: Request) {
         last_follow_up_note:NOTE,
         last_follow_up_by:sender,
         last_follow_up_at:sentAt,
+        follow_up_acknowledged_at:null,
+        follow_up_acknowledged_by:null,
         follow_up_count:Number(order.follow_up_count || 0) + 1,
       }).eq("id", order.id).eq("status", "PENDING")
     ));
