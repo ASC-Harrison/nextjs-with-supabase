@@ -209,6 +209,8 @@ export default function OrderHistoryPage() {
   const [trackingNumber, setTrackingNumber] = useState("");
   const [detailsSaving, setDetailsSaving] = useState(false);
   const [acknowledgementSaving, setAcknowledgementSaving] = useState<string | null>(null);
+  const [pendingPriceInputs, setPendingPriceInputs] = useState<Record<string,string>>({});
+  const [pendingPriceSavingId, setPendingPriceSavingId] = useState<string | null>(null);
 
   const [today,setToday]=useState(()=>deliveryDay(centerDate.format(Date.now())));
   useEffect(()=>{const tick=()=>setToday(deliveryDay(centerDate.format(Date.now()))); const timer=setInterval(tick,60000); window.addEventListener("focus",tick);return()=>{clearInterval(timer);window.removeEventListener("focus",tick);};},[]);
@@ -442,6 +444,37 @@ export default function OrderHistoryPage() {
     setReceivedOnlyOrder(order);
   }
 
+
+  async function savePendingItemPrice(order: Order) {
+    if (pendingPriceSavingId) return;
+    const raw=pendingPriceInputs[order.id] ?? (order.requested_unit_price != null ? String(order.requested_unit_price) : "");
+    const price=Number(raw);
+    if (!Number.isFinite(price) || price<=0 || price>10000000) {
+      alert("Enter a positive price per ordered count unit.");
+      return;
+    }
+    setPendingPriceSavingId(order.id);
+    try {
+      const {data:{session}}=await supabase.auth.getSession();
+      if(!session)throw new Error("Please sign in again.");
+      const response=await fetch("/api/orders/pending-price",{
+        method:"POST",
+        headers:{"Content-Type":"application/json",Authorization:`Bearer ${session.access_token}`},
+        body:JSON.stringify({order_id:order.id,price}),
+      });
+      const json=await response.json();
+      if(!response.ok||!json.ok)throw new Error(json.error||"Could not save the item price");
+      ++historyVersion.current;
+      setOrders(prev=>prev.map(row=>row.id===order.id?{...row,...json.order}:row));
+      setPendingPriceInputs(prev=>({...prev,[order.id]:String(json.order.requested_unit_price)}));
+      alert("Item price saved. It will automatically fill in when this order is marked Ordered.");
+    } catch(error) {
+      alert(error instanceof Error?error.message:"Could not save the item price");
+    } finally {
+      setPendingPriceSavingId(null);
+    }
+  }
+
   function openMarkOrdered(order: Order) {
     if (updatingOrderId) return;
     const orderingInfo = [
@@ -451,7 +484,7 @@ export default function OrderHistoryPage() {
     if (orderingInfo && !confirm(`Please confirm you read all ordering information before marking the item ordered:\n\n${orderingInfo}`)) return;
 
     setOrderedQty(String(order.qty_actual_ordered || order.qty_requested));
-    setOrderedPrice(order.ordered_unit_price != null ? String(order.ordered_unit_price) : "");
+    setOrderedPrice(order.ordered_unit_price != null ? String(order.ordered_unit_price) : order.requested_unit_price != null ? String(order.requested_unit_price) : "");
     setOrderingOrder(order);
   }
 
@@ -1072,6 +1105,28 @@ This does NOT add ${qtyThisDelivery} to the inventory count. Use “Add to Inven
                       <strong style={{color:"#93c5fd"}}>Shipping / Tracking #:</strong> {order.shipping_tracking_number || "Not entered"}
                       {!isAndrea && <button type="button" onClick={()=>openOrderDetails(order)} style={{display:"block",marginTop:7,border:"1px solid rgba(96,165,250,.35)",borderRadius:7,background:"rgba(37,99,235,.18)",color:"#bfdbfe",padding:"7px 10px",fontWeight:800,cursor:"pointer"}}>{order.po_number||order.shipping_tracking_number?"Edit Order Numbers":"Add PO / Shipping Numbers"}</button>}
                     </div>
+                    {order.status==="PENDING" && !isAndrea && (
+                      <div style={{marginTop:10,padding:"10px 11px",background:"rgba(16,185,129,.08)",border:"1px solid rgba(16,185,129,.28)",borderRadius:9}}>
+                        <label style={{display:"block",fontSize:11,fontWeight:900,color:"#6ee7b7",marginBottom:5}}>ITEM PRICE PER ORDER COUNT UNIT</label>
+                        <div style={{display:"grid",gridTemplateColumns:"minmax(0,1fr) auto",gap:8}}>
+                          <input
+                            className="inp"
+                            type="number"
+                            min=".0001"
+                            step=".0001"
+                            inputMode="decimal"
+                            value={pendingPriceInputs[order.id] ?? (order.requested_unit_price != null ? String(order.requested_unit_price) : "")}
+                            onChange={event=>setPendingPriceInputs(prev=>({...prev,[order.id]:event.target.value}))}
+                            placeholder="Enter price"
+                            style={{width:"100%"}}
+                          />
+                          <button type="button" disabled={pendingPriceSavingId===order.id} onClick={()=>savePendingItemPrice(order)} style={{border:0,borderRadius:8,background:"#059669",color:"#fff",padding:"9px 12px",fontWeight:900,cursor:"pointer"}}>
+                            {pendingPriceSavingId===order.id?"Saving…":"Save Price"}
+                          </button>
+                        </div>
+                        <div style={{fontSize:10,color:"#94a3b8",marginTop:6,lineHeight:1.4}}>Use price per {order.unit || "ordered unit"}. This updates the inventory item and automatically fills the price when Kaya marks it Ordered.</div>
+                      </div>
+                    )}
                     {order.item_note && !["RECEIVED","CANCELLED"].includes(order.status) && (
                       <div style={{ fontSize:13, color:"#dbeafe", marginTop:10, marginBottom:10, background:"rgba(30,64,175,.2)", border:"2px solid rgba(96,165,250,.65)", borderRadius:9, padding:"10px 11px", lineHeight:1.5 }}>
                         <div style={{fontSize:10,fontWeight:900,color:"#93c5fd",letterSpacing:".7px",textTransform:"uppercase",marginBottom:4}}>📦 Item / Box Information — Please Read</div>
