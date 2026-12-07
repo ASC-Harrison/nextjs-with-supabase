@@ -17,7 +17,7 @@ export async function GET(request:Request){
     const [items,totals,orders,locations,areas]=await Promise.all([
       pages((a,b)=>supabaseAdmin.from("items").select("id,name,reference_number,vendor,category,unit,par_level,low_level,price,notes,alert_note,is_active,order_status,backordered,expiration_date").order("id").range(a,b)),
       pages((a,b)=>supabaseAdmin.from("building_totals").select("item_id,building_on_hand").order("item_id").range(a,b)),
-      pages((a,b)=>supabaseAdmin.from("order_requests").select("id,created_at,item_name,reference_number,vendor,unit,qty_requested,qty_actual_ordered,qty_actual_received,status,requested_by,confirmed_by,confirmed_at,received_at,expected_delivery_date,notes,item_note,issue_note,receipt_exception_note").order("created_at",{ascending:false}).order("id").range(a,b)),
+      pages((a,b)=>supabaseAdmin.from("order_requests").select("id,created_at,item_name,reference_number,vendor,unit,qty_requested,qty_actual_ordered,qty_actual_received,status,requested_by,confirmed_by,confirmed_at,received_at,expected_delivery_date,notes,item_note,po_number,shipping_tracking_number,order_details_updated_at,order_details_updated_by,last_follow_up_at,last_follow_up_note,follow_up_acknowledged_at,follow_up_acknowledged_by,issue_note,issue_acknowledged_at,issue_acknowledged_by,receipt_exception_note").order("created_at",{ascending:false}).order("id").range(a,b)),
       pages((a,b)=>supabaseAdmin.from("storage_inventory").select("item_id,storage_area_id,on_hand,shelf").or("on_hand.gt.0,shelf.not.is.null").order("item_id").order("storage_area_id").range(a,b)),
       supabaseAdmin.from("storage_areas").select("id,name").order("id"),
     ]);
