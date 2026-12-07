@@ -162,10 +162,12 @@ export async function POST(request: Request) {
         issue_reported_by:sender,
         issue_reported_at:reportedAt,
         issue_previous_status:previousStatus,
+        issue_acknowledged_at:null,
+        issue_acknowledged_by:null,
       })
       .eq("id", order.id)
       .eq("status", previousStatus)
-      .select("id,item_name,reference_number,vendor,unit,qty_requested,status,requested_by,issue_note,issue_reported_by,issue_reported_at,issue_previous_status")
+      .select("id,item_name,reference_number,vendor,unit,qty_requested,status,requested_by,issue_note,issue_reported_by,issue_reported_at,issue_previous_status,issue_acknowledged_at,issue_acknowledged_by")
       .maybeSingle();
     if (updateError) throw updateError;
     if (!movedOrder) return NextResponse.json({ ok:false, error:"This order changed. Refresh and try again." }, { status:409 });
@@ -186,6 +188,8 @@ export async function POST(request: Request) {
         issue_reported_by:null,
         issue_reported_at:null,
         issue_previous_status:null,
+        issue_acknowledged_at:null,
+        issue_acknowledged_by:null,
       }).eq("id", order.id).eq("status", "ISSUE").eq("issue_reported_at", reportedAt);
       return NextResponse.json({ ok:false, error:`The ordering contacts could not be notified, so the item was not moved. ${emailError.message}` }, { status:502 });
     }
