@@ -447,7 +447,7 @@ export default function OrderHistoryPage() {
 
   async function savePendingItemPrice(order: Order) {
     if (pendingPriceSavingId) return;
-    const raw=pendingPriceInputs[order.id] ?? (order.requested_unit_price != null ? String(order.requested_unit_price) : "");
+    const raw=pendingPriceInputs[order.id] ?? (order.ordered_unit_price != null ? String(order.ordered_unit_price) : order.requested_unit_price != null ? String(order.requested_unit_price) : "");
     const price=Number(raw);
     if (!Number.isFinite(price) || price<=0 || price>10000000) {
       alert("Enter a positive price per ordered count unit.");
@@ -466,7 +466,7 @@ export default function OrderHistoryPage() {
       if(!response.ok||!json.ok)throw new Error(json.error||"Could not save the item price");
       ++historyVersion.current;
       setOrders(prev=>prev.map(row=>row.id===order.id?{...row,...json.order}:row));
-      setPendingPriceInputs(prev=>({...prev,[order.id]:String(json.order.requested_unit_price)}));
+      setPendingPriceInputs(prev=>({...prev,[order.id]:String(json.order.ordered_unit_price)}));
       alert("Item price saved. It will automatically fill in when this order is marked Ordered.");
     } catch(error) {
       alert(error instanceof Error?error.message:"Could not save the item price");
