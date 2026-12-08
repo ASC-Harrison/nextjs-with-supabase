@@ -1017,7 +1017,7 @@ export default function InventoryPage() {
                       <div className="fxb">
                         <div style={{minWidth:0,flex:1}}>
                           <div className="i-name">{r.name}</div>
-                          <div className="i-meta">{r.vendor??"—"} · {r.category??"—"}{r.reference_number?` · ${r.reference_number}`:""}</div>
+                          <div className="i-meta">{r.vendor??"—"} · {r.category??"—"}{r.reference_number?` · ${r.reference_number}`:""}{r.item_number?` · Item #: ${r.item_number}`:""}</div>
                           <div style={{display:"flex",alignItems:"center",gap:6,marginTop:3,flexWrap:"wrap"}}>
                             <span className="i-status">Status: {r.order_status||"IN STOCK"}{r.backordered?" · BACKORDERED":""}</span>
                             <span className={src.cls}>{src.label}</span>
