@@ -201,6 +201,10 @@ export async function middleware(request: NextRequest) {
     return jsonError("Authorization service unavailable", 503);
   }
 
+  if (!role || !["admin", "staff", "preop", "viewer", "kaya"].includes(role)) {
+    return jsonError("An assigned app role is required", 403);
+  }
+
   if (role === "kaya") {
     const allowed =
       (pathname === "/api/restock-request" &&
