@@ -211,6 +211,7 @@ export async function POST(req: Request) {
         reference_number: typeof body.reference_number_new === "string" ? body.reference_number_new.trim() || null : null,
       };
 
+      if (typeof body.item_number === "string") payload.item_number = body.item_number.trim() || null;
       if (typeof body.supply_source === "string") payload.supply_source = body.supply_source.trim() || null;
       if (body.price !== undefined) {
         const p = Number(body.price);
