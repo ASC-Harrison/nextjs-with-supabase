@@ -217,7 +217,7 @@ export async function middleware(request: NextRequest) {
   }
 
   if (role === "viewer" && !(request.method === "GET" && ["/api/viewer", "/api/session-role"].includes(pathname))) {
-    return jsonError("This account has view-only access to inventory and order requests", 403);
+    return jsonError("This account has view-only access to inventory", 403);
   }
 
   if (isAdminPath(pathname) && role !== "admin") {
