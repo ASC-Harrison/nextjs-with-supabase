@@ -12,7 +12,7 @@ async function loadInventoryParts() {
     return await Promise.all([
       supabaseAdmin
         .from("items")
-        .select("id,name,reference_number,vendor,category,par_level,low_level,unit,notes,is_active,order_status,backordered,supply_source,price,expiration_date,alert_note")
+        .select("id,name,reference_number,item_number,vendor,category,par_level,low_level,unit,notes,is_active,order_status,backordered,supply_source,price,expiration_date,alert_note")
         .abortSignal(controller.signal),
       supabaseAdmin
         .from("building_totals")
@@ -100,6 +100,7 @@ export async function GET(request: Request) {
       item_id: item.id,
       name: item.name,
       reference_number: item.reference_number,
+      item_number: item.item_number,
       vendor: item.vendor,
       category: item.category,
       total_on_hand: totalsByItem.get(item.id) ?? 0,
