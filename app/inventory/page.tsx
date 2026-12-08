@@ -14,7 +14,7 @@ type LookupMode = "BARCODE" | "REF" | "NAME";
 type Area = { id: string; name: string };
 type Item = { id: string; name: string; barcode: string; reference_number?: string | null; order_status?: string | null; backordered?: boolean | null; };
 type AuditEvent = { id: string; ts: string; staff: string; action: "SCAN"|"LOOKUP_FOUND"|"LOOKUP_NOT_FOUND"|"ADD_ITEM"|"SUBMIT_TX"|"UNDO_TX"|"CHANGE_LOCATION"|"LOCK"|"UNLOCK"|"MAIN_OVERRIDE_ON"|"MAIN_OVERRIDE_OFF"|"SCANNER_OPEN"|"SCANNER_CLOSE"|"TOTALS_SET"|"TOTALS_ADJUST"|"AREA_LIST_LOAD"|"AREA_LIST_TOGGLE"|"AREA_ROW_EDIT_OPEN"|"AREA_ROW_EDIT_SAVE"|"ITEM_INACTIVE"|"ITEM_RESTORED"|"ITEM_STATUS_SAVE"; details?: string; };
-type BuildingTotalRow = { item_id: string; name: string; reference_number: string | null; vendor: string | null; category: string | null; total_on_hand: number | null; par_level: number | null; low_level: number | null; unit: string | null; notes: string | null; is_active: boolean | null; order_status?: string | null; backordered?: boolean | null; supply_source?: string | null; price?: number | null; expiration_date?: string | null; alert_note?: string | null; ordered_at?: string | null; open_order_id?: string | null; open_order_qty?: number | null; open_order_received?: number | null; open_order_requested_by?: string | null; };
+type BuildingTotalRow = { item_id: string; item_number?: string | null; name: string; reference_number: string | null; vendor: string | null; category: string | null; total_on_hand: number | null; par_level: number | null; low_level: number | null; unit: string | null; notes: string | null; is_active: boolean | null; order_status?: string | null; backordered?: boolean | null; supply_source?: string | null; price?: number | null; expiration_date?: string | null; alert_note?: string | null; ordered_at?: string | null; open_order_id?: string | null; open_order_qty?: number | null; open_order_received?: number | null; open_order_requested_by?: string | null; };
 type AreaInvRow = { storage_area_id: string; storage_area_name: string; item_id: string; item_name: string; on_hand: number | null; par_level: number | null; low_level: number | null; unit: string | null; vendor: string | null; category: string | null; reference_number: string | null; notes: string | null; order_status?: string | null; backordered?: boolean | null; };
 type LastTx = { storage_area_id: string; mode: Mode; item_id: string; qty: number; mainOverride: boolean; item_name?: string; area_name?: string; ts: string; };
 type OrderStatusRow = { id: string; qty_ordered: number; qty_received: number; status: "ORDERED"|"BACKORDER"|"PARTIAL"|"RECEIVED"|"CANCELLED"; notes: string | null; purchase_orders?: { id?: string|null; po_number?: string|null; vendor?: string|null; status?: string|null; expected_date?: string|null; order_date?: string|null; notes?: string|null; }|null; };
@@ -354,6 +354,7 @@ export default function InventoryPage() {
   const [unitInput,setUnitInput]=useState<string>("");
   const [notesInput,setNotesInput]=useState<string>("");
   const [totalsLowInput,setTotalsLowInput]=useState<string>("");
+  const [itemNumberInput,setItemNumberInput]=useState("");
   const [refInput,setRefInput]=useState<string>("");
   const [totalsOrderStatusInput,setTotalsOrderStatusInput]=useState<string>("IN STOCK");
   const [totalsBackorderedInput,setTotalsBackorderedInput]=useState<boolean>(false);
@@ -405,7 +406,7 @@ export default function InventoryPage() {
   const lastScanRef=useRef<string>("");
   const scanCooldownRef=useRef<number>(0);
 
-  const filteredTotals=useMemo(()=>{const q=totalsSearch.trim().toLowerCase();let list=totals.filter((r)=>totalsShowInactive?!r.is_active:!!r.is_active);if(q)list=list.filter((r)=>(r.name||"").toLowerCase().includes(q)||(r.vendor||"").toLowerCase().includes(q)||(r.category||"").toLowerCase().includes(q)||(r.reference_number||"").toLowerCase().includes(q)||(r.order_status||"").toLowerCase().includes(q));if(totalsLowOnly)list=list.filter((r)=>{const oh=r.total_on_hand??0;const low=r.low_level??0;const par=r.par_level??0;return par>0&&oh<=low;});return list;},[totals,totalsSearch,totalsLowOnly,totalsShowInactive]);
+  const filteredTotals=useMemo(()=>{const q=totalsSearch.trim().toLowerCase();let list=totals.filter((r)=>totalsShowInactive?!r.is_active:!!r.is_active);if(q)list=list.filter((r)=>(r.name||"").toLowerCase().includes(q)||(r.vendor||"").toLowerCase().includes(q)||(r.category||"").toLowerCase().includes(q)||(r.reference_number||"").toLowerCase().includes(q)||(r.item_number||"").toLowerCase().includes(q)||(r.order_status||"").toLowerCase().includes(q));if(totalsLowOnly)list=list.filter((r)=>{const oh=r.total_on_hand??0;const low=r.low_level??0;const par=r.par_level??0;return par>0&&oh<=low;});return list;},[totals,totalsSearch,totalsLowOnly,totalsShowInactive]);
   const filteredAreaInv=useMemo(()=>{const q=areaInvSearch.trim().toLowerCase();let list=areaInv;if(q)list=list.filter((r)=>(r.item_name||"").toLowerCase().includes(q)||(r.vendor||"").toLowerCase().includes(q)||(r.category||"").toLowerCase().includes(q)||(r.reference_number||"").toLowerCase().includes(q)||(r.order_status||"").toLowerCase().includes(q));if(areaParOnly)list=list.filter((r)=>(r.par_level??0)>0);if(areaLowOnly)list=list.filter((r)=>{const oh=r.on_hand??0;const low=r.low_level??0;const par=r.par_level??0;return par>0&&oh<=low;});return list;},[areaInv,areaInvSearch,areaParOnly,areaLowOnly]);
 
   // Check session on load
@@ -578,7 +579,7 @@ export default function InventoryPage() {
 
   async function loadOrderRowsForItem(itemId:string,mode2:"modal"|"totals"="modal"){if(mode2==="modal"){setOrderStatusLoading(true);setOrderStatusRows([]);}else{setTotalsOrderLoading(true);setTotalsOrderRows([]);}try{const{data,error}=await supabase.from("purchase_order_items").select("id,qty_ordered,qty_received,status,notes,purchase_orders(id,po_number,vendor,status,expected_date,order_date,notes)").eq("item_id",itemId).order("created_at",{ascending:false});if(error)throw error;if(mode2==="modal")setOrderStatusRows((data as OrderStatusRow[])??[]);else setTotalsOrderRows((data as OrderStatusRow[])??[]);}catch(e:any){if(mode2==="modal"){alert(`Order status failed: ${e?.message??"unknown error"}`);setOrderStatusOpen(false);}else setTotalsOrderRows([]);}finally{if(mode2==="modal")setOrderStatusLoading(false);else setTotalsOrderLoading(false);}}
   async function openOrderStatus(){if(!item?.id)return;setOrderStatusOpen(true);await loadOrderRowsForItem(item.id,"modal");}
-  async function openTotalsEditor(row:BuildingTotalRow){setTotalsEditRow(row);setSetOnHandInput("");setDeltaInput("");setQuickOrderQty("");setQuickOrderNote("");setParInput(String(row.par_level??0));setVendorInput(row.vendor??"");setCategoryInput(row.category??"");setUnitInput(row.unit??"");setNotesInput(row.notes??"");setTotalsLowInput(String(row.low_level??0));setRefInput(row.reference_number??"");setTotalsOrderStatusInput(row.order_status||"IN STOCK");setTotalsBackorderedInput(!!row.backordered);setSupplySourceInput(row.supply_source||"VENDOR");setPriceInput(row.price!=null?String(row.price):"");setExpirationInput(row.expiration_date||"");setTotalsEditOpen(true);loadOrderRowsForItem(row.item_id,"totals").catch(()=>{});}
+  async function openTotalsEditor(row:BuildingTotalRow){setTotalsEditRow(row);setSetOnHandInput("");setDeltaInput("");setQuickOrderQty("");setQuickOrderNote("");setParInput(String(row.par_level??0));setVendorInput(row.vendor??"");setCategoryInput(row.category??"");setUnitInput(row.unit??"");setNotesInput(row.notes??"");setTotalsLowInput(String(row.low_level??0));setRefInput(row.reference_number??"");setItemNumberInput(row.item_number??"");setTotalsOrderStatusInput(row.order_status||"IN STOCK");setTotalsBackorderedInput(!!row.backordered);setSupplySourceInput(row.supply_source||"VENDOR");setPriceInput(row.price!=null?String(row.price):"");setExpirationInput(row.expiration_date||"");setTotalsEditOpen(true);loadOrderRowsForItem(row.item_id,"totals").catch(()=>{});}
   function parseIntSafe(raw:string):number|null{const cleaned=raw.trim();if(!cleaned||!/^-?\d+$/.test(cleaned))return null;const n=Number(cleaned);return Number.isFinite(n)?n:null;}
 
   async function fetchWithRetry(url:string,options:RequestInit,retries=2,timeoutMs=12000):Promise<Response>{for(let attempt=0;attempt<=retries;attempt++){try{const controller=new AbortController();const timer=setTimeout(()=>controller.abort(),timeoutMs);const res=await fetch(url,{...options,signal:controller.signal});clearTimeout(timer);return res;}catch(e){if(attempt===retries)throw e;await new Promise(r=>setTimeout(r,800));}}throw new Error("Request failed after retries");}
@@ -778,7 +779,7 @@ export default function InventoryPage() {
                           <div className="fxb">
                             <div style={{minWidth:0,flex:1}}>
                               <div className="i-name">{r.item_name}</div>
-                              <div className="i-meta">{r.vendor??"—"} · {r.category??"—"}{r.reference_number?` · ${r.reference_number}`:""}</div>
+                              <div className="i-meta">{r.vendor??"—"} · {r.category??"—"}{r.reference_number?` · Ref: ${r.reference_number}`:""}{r.item_number?` · Item #: ${r.item_number}`:""}</div>
                               <div className="i-status">Status: {r.order_status||"IN STOCK"}{r.backordered?" · BACKORDERED":""}</div>
                             </div>
                             <div className={`oh-badge ${isLow?"low":"ok"}`}>
@@ -991,7 +992,7 @@ export default function InventoryPage() {
                 <div className="tot-title">{totalsShowInactive?"Inactive Items":"Building Totals"}</div>
                 <div className="tot-count">{totalsLoading?"Loading…":`${filteredTotals.length} shown`}</div>
               </div>
-              <input value={totalsSearch} onChange={(e)=>setTotalsSearch(e.target.value)} placeholder="Search name, vendor, category, status…" className="inp mb3" />
+              <input value={totalsSearch} onChange={(e)=>setTotalsSearch(e.target.value)} placeholder="Search name, vendor, reference #, or item #…" className="inp mb3" />
               <div className="tog-wrap-2">
                 <button onClick={()=>setTotalsShowInactive(false)} className={`tog ${!totalsShowInactive?"on":"off"}`}>ACTIVE</button>
                 <button onClick={()=>setTotalsShowInactive(true)} className={`tog ${totalsShowInactive?"on-yel":"off"}`}>INACTIVE</button>
@@ -1166,7 +1167,8 @@ export default function InventoryPage() {
           <div className="c-panel mb3">
             <div className="s-title">Item details</div>
             <div className="g2 mt2">
-              <div className="field"><label className="f-lbl">Reference #</label><input value={refInput} onChange={(e)=>setRefInput(e.target.value)} className="inp" /></div>
+              <div className="field"><label htmlFor="totals-reference-number" className="f-lbl">Reference #</label><input id="totals-reference-number" value={refInput} onChange={(e)=>setRefInput(e.target.value)} className="inp" /></div>
+              <div className="field"><label htmlFor="totals-item-number" className="f-lbl">Item #</label><input id="totals-item-number" value={itemNumberInput} onChange={(e)=>setItemNumberInput(e.target.value)} className="inp" /></div>
               <div className="field"><label className="f-lbl">Low</label><input value={totalsLowInput} onChange={(e)=>setTotalsLowInput(e.target.value.replace(/[^\d]/g,""))} inputMode="numeric" className="inp" /></div>
             </div>
             <div className="g2">
@@ -1195,7 +1197,7 @@ export default function InventoryPage() {
               </select>
             </div>
             <div className="field"><label className="f-lbl">Notes</label><textarea value={notesInput} onChange={(e)=>setNotesInput(e.target.value)} className="inp inp-ta" /></div>
-            <button onClick={async()=>{const low=parseIntSafe(totalsLowInput);if(low===null||low<0)return alert("Enter a valid low level.");const res=await fetch("/api/building-inventory/update",{method:"POST",headers:{"Content-Type":"application/json"},cache:"no-store",body:JSON.stringify({item_id:totalsEditRow.item_id,action:"SAVE_ITEM_META",vendor:vendorInput,category:categoryInput,unit:unitInput,notes:notesInput,low_level:low,reference_number_new:refInput,supply_source:supplySourceInput,price:priceInput.trim()?Number(priceInput):null,expiration_date:expirationInput||null})});const json=await res.json();if(!json.ok)return alert(`Save failed: ${json.error}`);pushAudit({action:"TOTALS_ADJUST",details:`Meta Save Item=${totalsEditRow.name} Source=${supplySourceInput} Price=$${priceInput||"—"}`});setTotalsEditOpen(false);await loadTotals();}} className="btn btn-ac btn-full" style={{fontSize:13}}>Save Item Details</button>
+            <button onClick={async()=>{const low=parseIntSafe(totalsLowInput);if(low===null||low<0)return alert("Enter a valid low level.");const res=await fetch("/api/building-inventory/update",{method:"POST",headers:{"Content-Type":"application/json"},cache:"no-store",body:JSON.stringify({item_id:totalsEditRow.item_id,action:"SAVE_ITEM_META",vendor:vendorInput,category:categoryInput,unit:unitInput,notes:notesInput,low_level:low,reference_number_new:refInput,item_number:itemNumberInput,supply_source:supplySourceInput,price:priceInput.trim()?Number(priceInput):null,expiration_date:expirationInput||null})});const json=await res.json();if(!json.ok)return alert(`Save failed: ${json.error}`);pushAudit({action:"TOTALS_ADJUST",details:`Meta Save Item=${totalsEditRow.name} Source=${supplySourceInput} Price=$${priceInput||"—"}`});setTotalsEditOpen(false);await loadTotals();}} className="btn btn-ac btn-full" style={{fontSize:13}}>Save Item Details</button>
           </div>
           <div className="c-panel mb3">
             <div className="s-title">Set exact on-hand (type the real number)</div>
