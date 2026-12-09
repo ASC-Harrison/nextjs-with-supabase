@@ -291,7 +291,7 @@ export default function Home() {
           <button onClick={() => router.push("/chat")} style={{ display:"block", width:"100%", borderRadius:14, padding:16, fontSize:15, fontWeight:700, border:"1px solid rgba(200,16,46,0.3)", cursor:"pointer", textAlign:"center", fontFamily:"inherit", background:"rgba(200,16,46,0.18)", color:"#fecaca", marginBottom:16 }}>
             💬 Staff Chat
           </button>
-
+        </div>
       </main>
     );
   }
