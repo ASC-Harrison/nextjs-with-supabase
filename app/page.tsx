@@ -9,7 +9,7 @@ const supabase = createClient(
   process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!
 );
 
-const ADMIN_EMAILS = ["hogstud800@gmail.com", "brooklyncarter.0716@gmail.com"];
+const ADMIN_EMAILS = ["hogstud800@gmail.com"];
 const PREOP_ONLY_EMAILS = ["andrea.burris88@icloud.com"];
 
 type Area = { id: string; name: string; total: number; low: number; };
@@ -292,12 +292,6 @@ export default function Home() {
             💬 Staff Chat
           </button>
 
-          <div style={{ background:"rgba(200,16,46,0.06)", border:"1px solid rgba(200,16,46,0.15)", borderRadius:12, padding:"12px 16px", textAlign:"center" }}>
-            <div style={{ fontSize:12, color:"#64748b", marginBottom:4 }}>Questions or issues?</div>
-            <div style={{ fontSize:12, color:"#fecaca", fontWeight:600 }}>Contact Brooklyn — M–F 7am to 4pm CST</div>
-            <a href="mailto:brooklyncarter.0716@gmail.com" style={{ fontSize:12, color:"#c8102e", textDecoration:"none", fontWeight:700 }}>brooklyncarter.0716@gmail.com</a>
-          </div>
-        </div>
       </main>
     );
   }
@@ -452,7 +446,6 @@ export default function Home() {
               {[
                 ["📜","Order History","/order-history"],
                 ["🧠","Smart Reorder","/smart-reorder"],
-                ["✉️","Message Brooklyn","/message-brooklyn"],
                 ["✉️","Message Kaya","/message-kaya"],
                 ["🔄","Restock Requests","/restock-requests"],
                 ["🎯","Inventory Accuracy","/recount"],
@@ -514,10 +507,6 @@ export default function Home() {
           )}
         </section>
 
-        <div style={{background:"rgba(200,16,46,.05)",border:"1px solid rgba(200,16,46,.12)",borderRadius:13,padding:"12px 16px",marginTop:16,textAlign:"center"}}>
-          <div style={{fontSize:11,color:"#64748b"}}>Need help? Contact Brooklyn · M–F 7am–4pm CST</div>
-          <a href="mailto:brooklyncarter.0716@gmail.com" style={{fontSize:11,color:"#ef4444",textDecoration:"none",fontWeight:800}}>brooklyncarter.0716@gmail.com</a>
-        </div>
       </div>
     </main>
   );
