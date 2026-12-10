@@ -32,7 +32,10 @@ export default function VendorComparison(){
  const matches=items.filter(i=>!search||[i.name,i.reference_number,i.vendor,i.category].some(v=>v?.toLowerCase().includes(search.toLowerCase())));
  const baselineEach=packageEaches(baselineType,Number(baselineUnits)||null,Number(baselineBoxes)||null);
  const oldUnit=item?.price&&baselineEach?Number(item.price)/baselineEach:null;
+ const verifiedUnit=(o:VendorOffer)=>o.verification?.reference&&o.verification.price&&o.verification.package&&o.package_price&&o.package_units?o.package_price/o.package_units:null;
+ const group=(o:VendorOffer)=>verifiedUnit(o)!==null?0:o.reference.trim()?1:2;
  const offers=(research?.offers||[]).map(withLegacyPackaging).sort((a,b)=>{
+  if(mode==="alternatives"){const order=group(a)-group(b);if(order)return order;return (verifiedUnit(a)??0)-(verifiedUnit(b)??0);}
   if(a.match!==b.match)return a.match==="EXACT"?-1:1;
   const av=a.package_price&&a.package_units?a.package_price/a.package_units:Infinity,bv=b.package_price&&b.package_units?b.package_price/b.package_units:Infinity;return av-bv;
  });
@@ -46,6 +49,12 @@ export default function VendorComparison(){
    if(searchMode==="alternatives"&&data.mode!=="alternatives")throw new Error("Alternative search is not available yet.");
    (searchMode==="alternatives"?setAlternatives:setSaved)(old=>[data.research as Saved,...old.filter(s=>s.item_id!==item.id)]);setChecked(false);
   }catch(e){setError(e instanceof Error?e.message:"Could not research vendors.");}finally{setResearching(false);}
+ }
+ async function copyQuote(offer:VendorOffer){
+  if(!item)return;
+  const request=`Could you quote ${offer.product}${offer.reference?" (REF "+offer.reference+")":""} for our surgery center? We are researching alternatives to ${item.name}${item.reference_number?" (REF "+item.reference_number+")":""}. Please confirm the exact catalog number, specs, any system compatibility requirements, selling unit, items per package, our contract price, and lead time. Product page: ${offer.url}`;
+  try{await navigator.clipboard.writeText(request);setNotice("Quote request copied. Paste it into a message to your vendor rep.");}
+  catch{setError("Could not copy the request. Open the vendor listing to request a quote.");}
  }
  function savingsDraft(offer:VendorOffer){
   if(!item||!checked||oldUnit===null||!baselineEach||!offer.package_price||!offer.package_units)return;
@@ -67,6 +76,7 @@ export default function VendorComparison(){
  {comparison&&<p className="small">Researched {new Date(comparison.searched_at).toLocaleString("en-US",{timeZone:"America/Chicago"})} Central · {comparison.status==="FAILED"?"Last refresh failed; previous result shown":comparison.status==="SEARCHING"?"Search in progress":mode==="alternatives"?"Alternative product candidates":"Saved research"}</p>}
  {research&&<><p>{research.summary}</p><p className="note small">Published prices are research leads, not guaranteed facility quotes. Confirm exact product, package quantity, freight/tax, availability, expiration and approved supplier status. Possible matches require a separate product review.</p><div className="actions no-print"><button className="secondary" onClick={exportCSV}>Export comparison CSV</button><button className="secondary" onClick={()=>window.print()}>Print / Save PDF</button></div>
  <label className="check no-print" style={{margin:"18px 0"}}><input type="checkbox" checked={checked} onChange={e=>setChecked(e.target.checked)}/>I checked the exact reference, USD price and both package quantities against the source information.</label>
+ {mode==="alternatives"&&offers.length>0&&!offers.some(o=>verifiedUnit(o)!==null)&&<p className="note">No independently verified per-item prices yet. Use the leads below to request a quote.</p>}
  {offers.length===0?<p>{mode==="alternatives"?"No documented alternative found. This does not mean none exists.":"No sourced vendor offers could be extracted. Use the source links below to request a quote."}</p>:offers.map((o,index)=>{
   const exact=o.match==="EXACT"&&!!item.reference_number&&ref(o.reference)===ref(item.reference_number);
   const verified=!!(o.verification?.reference&&o.verification.price&&o.verification.package);
@@ -74,7 +84,8 @@ export default function VendorComparison(){
   const allowed=exact&&(verified||checked);
   const candidateDifference=mode==="alternatives"&&oldUnit!==null&&unitCost!==null?oldUnit-unitCost:null;
   const difference=allowed&&oldUnit!==null&&unitCost!==null?oldUnit-unitCost:null;
-  return <article key={o.url+index}><span className={`badge ${exact?"exact":""}`}>{exact?"Same reference — review product details":"Alternative candidate — review required"}</span><h3>{o.vendor}</h3>{o.photo_url&&!missingPhotos[o.photo_url]?<a href={o.url} target="_blank" rel="noopener noreferrer"><img src={o.photo_url} alt={o.product} loading="lazy" referrerPolicy="no-referrer" style={{width:140,height:120,objectFit:"contain",background:"white",borderRadius:8}} onError={()=>setMissingPhotos(old=>({...old,[o.photo_url!]:true}))}/></a>:<p className="small">Photo unavailable</p>}<p>{o.product}<br/>Reference: {o.reference||"Not confirmed"}</p>
+  const heading=mode==="alternatives"&&(index===0||group(offers[index-1])!==group(o))?(group(o)===0?"Verified prices · lowest per item first":group(o)===1?"Product leads · quote or verification needed":"Manufacturer product families · confirm exact item"):null;
+  return <div key={o.url+index}>{heading&&<h3>{heading}</h3>}<article><span className={`badge ${exact?"exact":""}`}>{exact?"Same reference — review product details":"Alternative lead — review required"}</span><h3>{o.vendor}</h3>{o.photo_url&&!missingPhotos[o.photo_url]?<a href={o.url} target="_blank" rel="noopener noreferrer"><img src={o.photo_url} alt={o.product} loading="lazy" referrerPolicy="no-referrer" style={{width:140,height:120,objectFit:"contain",background:"white",borderRadius:8}} onError={()=>setMissingPhotos(old=>({...old,[o.photo_url!]:true}))}/></a>:<p className="small">Photo unavailable</p>}<p>{o.product}<br/>Reference: {o.reference||"Not confirmed"}</p>
    <div className="verify-row small"><span className={o.verification?.reference?"verified":"review"}>Reference: {o.verification?.reference?"source checked":"needs source review"}</span><span className={o.verification?.price?"verified":"review"}>USD price: {o.verification?.price?"source checked":"needs source review"}</span><span className={o.verification?.package?"verified":"review"}>Package: {o.verification?.package?"source checked":"needs source review"}</span></div>
    <p className="small">{o.verification?.reason||"This saved result has not been independently checked by the source-page checker. Use Check source pages or review the source yourself."}</p>
    <h4>{packing(o)}</h4>{o.package_evidence&&<p className="small">Supplier package text: “{o.package_evidence}”</p>}
@@ -82,8 +93,8 @@ export default function VendorComparison(){
    {candidateDifference!==null&&<p className="small">Current cost: {unitMoney(oldUnit!)} each · Candidate: {unitMoney(unitCost!)} each · {unitMoney(Math.abs(candidateDifference))} {candidateDifference>=0?"less":"more"} per each. Price comparison only; not an approved substitute.</p>}
    <p>{o.availability}<br/>{o.notes}</p>
    {difference!==null&&baselineEach&&unitCost!==null&&oldUnit!==null?<><h4>Compare the same number of individual items</h4><div className="comparison-table"><table><thead><tr><th scope="col">Same quantity</th><th scope="col">Your current cost</th><th scope="col">Vendor equivalent cost</th><th scope="col">Potential difference</th></tr></thead><tbody><tr><td>1 each</td><td>{unitMoney(oldUnit)}</td><td>{unitMoney(unitCost)}</td><td>{unitMoney(difference)}</td></tr><tr><td>1 of your {baselineType.toLowerCase()} ({baselineEach} each)</td><td>{money(oldUnit*baselineEach)}</td><td>{money(unitCost*baselineEach)}</td><td>{money(difference*baselineEach)}</td></tr><tr><td>1 vendor {o.package_type?.toLowerCase()||"package"} ({o.package_units} each)</td><td>{money(oldUnit*Number(o.package_units))}</td><td>{money(Number(o.package_price))}</td><td>{money(difference*Number(o.package_units))}</td></tr></tbody></table></div><p className="small">Equivalent costs use the price per each. The supplier may require buying a full box or case. Freight, tax and contract terms are not included.</p>{Number(monthlyUnits)>0&&<p>At {monthlyUnits} each/month: estimated monthly saving {money(difference*Number(monthlyUnits))} · yearly {money(difference*Number(monthlyUnits)*12)}</p>}</>:<p className="small">{!exact?"This result is not eligible for an exact-product savings comparison.":oldUnit===null?"Choose your saved-price basis and enter the box / case counts to compare.":!unitCost?"Vendor price or total each per package is unknown; request a quote.":"Savings comparison is withheld until source checks pass or you confirm the source price and package details above."}</p>}
-   <div className="actions"><a className="source" href={o.url} target="_blank" rel="noopener noreferrer">View supplier source ↗</a><button className="no-print" disabled={!checked||difference===null||difference<=0} onClick={()=>savingsDraft(o)}>Prepare savings draft</button></div>
-  </article>;
+   <div className="actions"><a className="source" href={o.url} target="_blank" rel="noopener noreferrer">View supplier source ↗</a>{mode==="alternatives"?<button className="no-print secondary" onClick={()=>void copyQuote(o)}>Copy quote request</button>:<button className="no-print" disabled={!checked||difference===null||difference<=0} onClick={()=>savingsDraft(o)}>Prepare savings draft</button>}</div>
+  </article></div>;
  })}
  <section><h3>Research sources</h3>{research.sources.map(s=><p className="source" key={s.url}><a href={s.url} target="_blank" rel="noopener noreferrer">{s.title||s.url}</a></p>)}</section></>}
  {!research&&!researching&&<p>Choose “Compare same item” for other sellers or “Find alternatives” for different products.</p>}
