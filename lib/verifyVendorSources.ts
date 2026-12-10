@@ -32,8 +32,22 @@ export function verifyProductHTML(offer:VendorOffer,html:string):VendorOffer["ve
  const packageCheck=!!(exact&&offer.package_units&&countEvidence&&evidence&&evidence.length>=3&&matchingContext.toLowerCase().includes(evidence.toLowerCase()));
  return {reference:exact,price,package:packageCheck,checked_at:new Date().toISOString(),reason:exact&&price&&packageCheck?"Supplier product data confirms the reference and USD price; package text was found on the source page.":!exact?"The source page did not provide a machine-readable exact product reference. Review the listing.":!price?"Reference found, but the exact USD price could not be independently confirmed.":"Price and reference found; package quantity still needs review."};
 }
+export function productPhoto(offer:VendorOffer,html:string,page:string):string|undefined{
+ if(!offer.reference)return;
+ for(const tag of html.matchAll(/<script\b[^>]*type\s*=\s*["']application\/ld\+json["'][^>]*>([\s\S]*?)<\/script>/gi)){
+  try{for(const p of products(JSON.parse(tag[1]))){
+   if(![p.mpn,p.sku,p.model].some(v=>ref(v)===ref(offer.reference)))continue;
+   for(const entry of Array.isArray(p.image)?p.image:[p.image]){
+    const candidate=typeof entry==="string"?entry:entry&&typeof entry==="object"?(entry as Record<string,unknown>).contentUrl??(entry as Record<string,unknown>).url:null;
+    if(typeof candidate!=="string"||!candidate.trim())continue;
+    const url=safePublicURL(new URL(candidate,page).href);
+    if(url&&allowed(url))return url;
+   }
+  }}catch{continue;}
+ }
+}
 async function verifyOffer(offer:VendorOffer):Promise<VendorOffer>{
- const unchecked=(reason:string):VendorOffer=>({...offer,verification:{reference:false,price:false,package:false,reason,checked_at:new Date().toISOString()}});
+ const unchecked=(reason:string):VendorOffer=>({...offer,photo_url:undefined,verification:{reference:false,price:false,package:false,reason,checked_at:new Date().toISOString()}});
  if(!allowed(offer.url))return unchecked("Source link available; this supplier is not supported by the automatic page checker.");
  try{
   let url=offer.url;const signal=AbortSignal.timeout(6000);
@@ -43,7 +57,7 @@ async function verifyOffer(offer:VendorOffer):Promise<VendorOffer>{
    if(!response.ok||!response.headers.get("content-type")?.includes("text/html"))return unchecked("Supplier page could not be read automatically. Review the source link.");
    const reader=response.body?.getReader();if(!reader)return unchecked("Supplier page had no readable content.");
    const chunks:Uint8Array[]=[];let bytes=0;for(;;){const {done,value}=await reader.read();if(done)break;bytes+=value.length;if(bytes>1000000){await reader.cancel();return unchecked("Supplier page was too large to check automatically.");}chunks.push(value);}
-   const html=Buffer.concat(chunks).toString("utf8");return {...offer,verification:verifyProductHTML(offer,html)};
+   const html=Buffer.concat(chunks).toString("utf8");return {...offer,photo_url:productPhoto(offer,html,url),verification:verifyProductHTML(offer,html)};
   }
   return unchecked("Supplier redirect chain could not be checked.");
  }catch{return unchecked("Automatic source check timed out or was blocked. Review the supplier page.");}
