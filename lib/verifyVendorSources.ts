@@ -1,7 +1,7 @@
 import {VendorOffer,VendorResearch,safePublicURL,withLegacyPackaging} from "./vendorComparison";
 
 // Fetch only established supplier domains; redirects must stay within this list.
-const suppliers=["hospeq.com","greatoakmedical.com","medexsupply.com","medicalecart.com","medline.com","mckesson.com","henryschein.com","boundtree.com","quickmedical.com","mfimedical.com","tigermedical.com","vitalitymedical.com","graylinemedical.com","aaawholesalecompany.com","medicalsupplygroup.com"];
+const suppliers=["arthrex.com","smith-nephew.com","hospeq.com","greatoakmedical.com","medexsupply.com","medicalecart.com","medline.com","mckesson.com","henryschein.com","boundtree.com","quickmedical.com","mfimedical.com","tigermedical.com","vitalitymedical.com","graylinemedical.com","aaawholesalecompany.com","medicalsupplygroup.com"];
 const allowed=(url:string)=>{const safe=safePublicURL(url);if(!safe)return false;const u=new URL(safe);return (!u.port||u.port==="443")&&suppliers.some(d=>u.hostname===d||u.hostname.endsWith("."+d));};
 const ref=(value:unknown)=>String(value||"").toUpperCase().replace(/[^A-Z0-9]/g,"");
 function plain(html:string){return html.replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi," ").replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi," ").replace(/<[^>]+>/g," ").replace(/&nbsp;|&#160;/gi," ").replace(/&amp;/gi,"&").replace(/&quot;|&#34;/gi,'"').replace(/\s+/g," ");}
