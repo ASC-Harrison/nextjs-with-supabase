@@ -168,6 +168,62 @@ const CSS = `
   @media(max-width:560px){.pending-reminder-panel{align-items:stretch;flex-direction:column;}.reminder-btn{width:100%;}}
 `;
 
+
+type PurchaseSnapshot={purchase_unit:"EACH"|"BOX"|"CASE";each_per_package:number;packages_ordered:number;package_price:number;invoice_total:number|null};
+const purchaseMoney=(n:number)=>n.toLocaleString("en-US",{style:"currency",currency:"USD",maximumFractionDigits:4});
+function PurchaseDetails({order}: {order:Order}){
+ const [open,setOpen]=useState(false),[loaded,setLoaded]=useState(false),[busy,setBusy]=useState(false),[message,setMessage]=useState("");
+ const [saved,setSaved]=useState<PurchaseSnapshot|null>(null);
+ const [unit,setUnit]=useState<PurchaseSnapshot["purchase_unit"]>("EACH"),[size,setSize]=useState(""),[qty,setQty]=useState(""),[price,setPrice]=useState(""),[invoice,setInvoice]=useState("");
+ const table=()=>supabase.from("order_purchase_snapshots");
+ async function show(){
+  setOpen(true);if(loaded||busy)return;setBusy(true);setMessage("");
+  try{
+   const {data,error}=await table().select("purchase_unit,each_per_package,packages_ordered,package_price,invoice_total").eq("order_id",order.id).maybeSingle();
+   if(error)throw error;
+   setSaved(data as PurchaseSnapshot|null);setInvoice(data?.invoice_total==null?"":String(data.invoice_total));setLoaded(true);
+  }catch{setMessage("Could not load purchasing details. Close and try again.");}finally{setBusy(false);}
+ }
+ async function save(e:React.FormEvent){
+  e.preventDefault();if(!loaded||busy)return;
+  const invoiceTotal=invoice.trim()===""?null:Number(invoice);
+  if(invoiceTotal!==null&&(!Number.isFinite(invoiceTotal)||invoiceTotal<0||invoiceTotal>999999999999.99)){setMessage("Enter a valid invoice line total or leave it blank.");return;}
+  if(!saved&&!window.confirm("Save this order's package and price as a permanent snapshot? This will not change inventory counts."))return;
+  setBusy(true);setMessage("");
+  try{
+   const values={order_id:order.id,purchase_unit:unit,each_per_package:unit==="EACH"?1:Number(size),packages_ordered:Number(qty),package_price:Number(price),invoice_total:invoiceTotal};
+   const query=saved?table().update({invoice_total:invoiceTotal}).eq("order_id",order.id):table().insert(values);
+   const {data,error}=await query.select("purchase_unit,each_per_package,packages_ordered,package_price,invoice_total").single();
+   if(error||!data)throw error??new Error("No purchase snapshot saved");
+   setSaved(data as PurchaseSnapshot);setMessage("Purchasing details saved. Inventory counts were not changed.");
+  }catch{setMessage("Could not save. Check your access and entered values. If a snapshot already exists, reload the page.");}finally{setBusy(false);}
+ }
+ return <div style={{marginTop:10}}>
+  <button type="button" className="btn" onClick={()=>open?setOpen(false):void show()} aria-expanded={open}>{open?"Hide purchasing details":"Purchasing details"}</button>
+  {open&&<div style={{marginTop:8,padding:12,border:"1px solid #334155",borderRadius:8}}>
+   <p style={{fontSize:12}}>Financial record only. Does not order, receive, or adjust stock. Enter the packages on this PO line, not the inventory count.</p>
+   {busy&&!loaded&&<p role="status">Loading purchasing details…</p>}
+   {loaded&&<form onSubmit={save} style={{display:"grid",gap:8}}>
+    {saved?<div>
+     <strong>Ordered:</strong> {saved.packages_ordered} × {saved.purchase_unit.toLowerCase()} · {saved.each_per_package} each per package · {purchaseMoney(Number(saved.package_price))} per package<br/>
+     <strong>Committed:</strong> {purchaseMoney(Number(saved.package_price)*saved.packages_ordered)} · {purchaseMoney(Number(saved.package_price)/saved.each_per_package)} per each<br/>
+     <strong>Received on order:</strong> {order.qty_actual_received??0} {order.unit||"inventory units"}<br/>
+     <strong>Invoiced:</strong> {saved.invoice_total==null?"Not recorded":purchaseMoney(Number(saved.invoice_total))}
+    </div>:<>
+     <label>Vendor selling unit<select className="inp" value={unit} onChange={e=>setUnit(e.target.value as PurchaseSnapshot["purchase_unit"])}><option value="EACH">Each</option><option value="BOX">Box</option><option value="CASE">Case</option></select></label>
+     {unit!=="EACH"&&<label>Individual items per {unit.toLowerCase()}<input className="inp" type="number" required min="1" max="1000000" step="1" value={size} onChange={e=>setSize(e.target.value)}/></label>}
+     <label>Packages ordered<input className="inp" type="number" required min="1" max="1000000" step="1" value={qty} onChange={e=>setQty(e.target.value)}/></label>
+     <label>Price per {unit.toLowerCase()} (USD)<input className="inp" type="number" required min="0" max="10000000" step="0.0001" value={price} onChange={e=>setPrice(e.target.value)}/></label>
+     {price!==""&&Number(qty)>0&&<span>Committed total: {purchaseMoney(Number(price)*Number(qty))}</span>}
+    </>}
+    <label>Invoice total for this line (USD, optional)<input className="inp" type="number" min="0" max="999999999999.99" step="0.01" value={invoice} onChange={e=>setInvoice(e.target.value)}/></label>
+    <button type="submit" className="btn" disabled={busy}>{busy?"Saving…":saved?"Update invoice total":"Save purchase snapshot"}</button>
+   </form>}
+   {message&&<p role="status">{message}</p>}
+  </div>}
+ </div>;
+}
+
 export default function OrderHistoryPage() {
   const router = useRouter();
   const [isKaya, setIsKaya] = useState<boolean | null>(null);
@@ -1105,6 +1161,7 @@ This does NOT add ${qtyThisDelivery} to the inventory count. Use “Add to Inven
                       <strong style={{color:"#93c5fd"}}>Shipping / Tracking #:</strong> {order.shipping_tracking_number || "Not entered"}
                       {!isAndrea && <button type="button" onClick={()=>openOrderDetails(order)} style={{display:"block",marginTop:7,border:"1px solid rgba(96,165,250,.35)",borderRadius:7,background:"rgba(37,99,235,.18)",color:"#bfdbfe",padding:"7px 10px",fontWeight:800,cursor:"pointer"}}>{order.po_number||order.shipping_tracking_number?"Edit Order Numbers":"Add PO / Shipping Numbers"}</button>}
                     </div>
+                    {!isAndrea&&!isKaya&&order.qty_actual_ordered!=null&&<PurchaseDetails key={order.id} order={order}/>}
                     {order.status==="PENDING" && !isAndrea && (
                       <div style={{marginTop:10,padding:"10px 11px",background:"rgba(16,185,129,.08)",border:"1px solid rgba(16,185,129,.28)",borderRadius:9}}>
                         <label style={{display:"block",fontSize:11,fontWeight:900,color:"#6ee7b7",marginBottom:5}}>ITEM PRICE PER ORDER COUNT UNIT</label>
