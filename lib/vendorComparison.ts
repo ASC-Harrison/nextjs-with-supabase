@@ -1,4 +1,4 @@
-export type VendorOffer={vendor:string;product:string;reference:string;match:"EXACT"|"POSSIBLE";package_price:number|null;package_units:number|null;url:string;availability:string;notes:string;package_type?:"EACH"|"BOX"|"CASE"|"UNKNOWN";each_per_box?:number|null;boxes_per_case?:number|null;package_evidence?:string;currency?:string;verification?:{reference:boolean;price:boolean;package:boolean;reason:string;checked_at:string}};
+export type VendorOffer={photo_url?:string;vendor:string;product:string;reference:string;match:"EXACT"|"POSSIBLE";package_price:number|null;package_units:number|null;url:string;availability:string;notes:string;package_type?:"EACH"|"BOX"|"CASE"|"UNKNOWN";each_per_box?:number|null;boxes_per_case?:number|null;package_evidence?:string;currency?:string;verification?:{reference:boolean;price:boolean;package:boolean;reason:string;checked_at:string}};
 export type VendorResearch={summary:string;offers:VendorOffer[];sources:{url:string;title:string}[];version?:number};
 export function packageEaches(type:string,eachPerBox:number|null,boxesPerCase:number|null):number|null{
   if(type==="EACH")return 1;
