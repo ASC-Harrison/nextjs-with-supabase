@@ -25,6 +25,9 @@ type Request = {
   main_on_hand: number | null;
 };
 
+type IVKitPilot = { onHand: number; low: number; par: number; onOrder: number | null; pending: boolean; suggested: number };
+const IV_KIT_ID = "acaded5f-6a74-4b8d-b245-12fb9796f6c0";
+
 const CSS = `
   *,*::before,*::after{box-sizing:border-box;}
   body{margin:0;background:#0a0f1e;font-family:-apple-system,BlinkMacSystemFont,'SF Pro Display','Segoe UI',sans-serif;}
@@ -81,6 +84,7 @@ export default function RestockRequestsPage() {
   const orderDraft = useCloudOrderDraft(supabase);
   const [requests, setRequests] = useState<Request[]>([]);
   const [loading, setLoading] = useState(true);
+  const [ivPilot, setIvPilot] = useState<IVKitPilot | null>(null);
   const [staffName, setStaffName] = useState("Admin");
   const [updating, setUpdating] = useState<string | null>(null);
   const [takingOut, setTakingOut] = useState<string | null>(null);
@@ -111,10 +115,35 @@ export default function RestockRequestsPage() {
   }, []);
 
   async function loadRequests() {
-    const res = await fetch("/api/restock-request");
+    const { data: { session } } = await supabase.auth.getSession();
+    const headers: Record<string,string> = session ? { Authorization: `Bearer ${session.access_token}` } : {};
+    const res = await fetch("/api/restock-request", { headers, cache: "no-store" });
     const json = await res.json();
-    if (json.ok && json.data) setRequests(json.data as Request[]);
+    if (json.ok && json.data) {
+      setRequests(json.data as Request[]);
+      setIvPilot(json.iv_pilot ?? null);
+    }
     setLoading(false);
+  }
+
+  async function fulfillIVKit(request: Request) {
+    if (takingOut || updating || !ivPilot || request.item_id !== IV_KIT_ID || request.requested_from !== "Pre-Op/PACU") return;
+    setTakingOut(request.id);
+    try {
+      const { data: { session } } = await supabase.auth.getSession();
+      if (!session) throw new Error("Please sign in again.");
+      const response = await fetch("/api/restock-request", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${session.access_token}` },
+        body: JSON.stringify({ id: request.id, fulfill_iv_kit_box: true }),
+      });
+      const json = await response.json();
+      if (!response.ok || !json.ok) throw new Error(json.error || "Could not fulfill this request.");
+    } catch (error: unknown) {
+      alert(error instanceof Error ? error.message : "Could not verify the refill. Refresh before trying again.");
+    } finally {
+      try { await loadRequests(); } finally { setTakingOut(null); }
+    }
   }
 
   async function setStatus(id: string, status: string) {
@@ -240,6 +269,16 @@ export default function RestockRequestsPage() {
         </div>
 
         <div className="wrap">
+          {ivPilot && <section aria-label="IV Start Kit reorder" className="req-card">
+            <div className="req-name">Pre-Op IV Start Kit · Ref 01B1153A</div>
+            <p className="req-meta">Main Sterile Supply: {ivPilot.onHand} BX · Reorder at {ivPilot.low} BX · Target {ivPilot.par} BX · 100 kits per box</p>
+            <p className="takeout-msg">{orderDraft.items[IV_KIT_ID] !== undefined ? "Already in the shared order list."
+              : ivPilot.pending ? "An order request is already pending. Check it before adding more."
+              : ivPilot.onOrder === null ? "Check order units before reordering."
+              : ivPilot.suggested > 0 ? `Suggested reorder: ${ivPilot.suggested} BX${ivPilot.onOrder > 0 ? ` · ${ivPilot.onOrder} BX already on order` : ""}.`
+              : ivPilot.onOrder > 0 ? `${ivPilot.onOrder} BX already on order. No additional order suggested.`
+              : "No order suggested at this stock level."}</p>
+          </section>}
           <div className="stats-row">
             <div className="stat">
               <div className="stat-val" style={{color:"#d8b4fe"}}>{active.length}</div>
@@ -279,7 +318,15 @@ export default function RestockRequestsPage() {
                           <div className="takeout-label">Main Supply Inventory</div>
                           <div className="takeout-count"><strong>{r.main_on_hand ?? "—"}</strong> available</div>
                         </div>
-                        <div className="takeout-controls">
+                        {ivPilot && r.item_id === IV_KIT_ID && r.requested_from === "Pre-Op/PACU" ? (
+                          <div className="takeout-controls">
+                            <button type="button" className="btn btn-purple" disabled={Boolean(takingOut) || Boolean(updating) || Number(r.main_on_hand ?? 0) < 1}
+                              onClick={() => void fulfillIVKit(r)}>
+                              {takingOut === r.id ? "Updating…" : "Filled · 1 box (100 kits)"}
+                            </button>
+                            <span className="req-meta">Tap after handing over the box. This deducts it and closes the request.</span>
+                          </div>
+                        ) : <div className="takeout-controls">
                           <div className="qty-control">
                             <button
                               type="button"
@@ -311,7 +358,7 @@ export default function RestockRequestsPage() {
                             disabled={takingOut === r.id || updating === r.id || Number(r.main_on_hand ?? 0) <= 0}
                             className="btn btn-purple"
                           >{takingOut === r.id ? "Updating…" : "📦 Take Out Inventory"}</button>
-                        </div>
+                        </div>}
                         {takeOutMessages[r.id] && <div className="takeout-msg">{takeOutMessages[r.id]}</div>}
                       </div>
                       <div className="btn-row">

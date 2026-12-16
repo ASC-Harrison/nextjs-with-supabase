@@ -5,6 +5,33 @@ import webpush from "web-push";
 const KAYA_AREA = "Kaya / Case Picking";
 const MAIN_SUPPLY_ID = "a09eb27b-e4a1-449a-8d2e-c45b24d6514f";
 
+const IV_KIT_ID = "acaded5f-6a74-4b8d-b245-12fb9796f6c0";
+
+async function pilotOwner(req: Request, supabase: ReturnType<typeof getServiceClient>) {
+  const header = req.headers.get("authorization");
+  if (!header?.startsWith("Bearer ")) return null;
+  const { data, error } = await supabase.auth.getUser(header.slice(7));
+  return !error && data.user?.email?.trim().toLowerCase() === "hogstud800@gmail.com" ? data.user.email : null;
+}
+
+async function ivKitPilot(supabase: ReturnType<typeof getServiceClient>) {
+  const [item, stock, orders] = await Promise.all([
+    supabase.from("items").select("unit,units_per_box,low_level,par_level").eq("id", IV_KIT_ID).eq("is_active", true).maybeSingle(),
+    supabase.from("storage_inventory").select("on_hand").eq("storage_area_id", MAIN_SUPPLY_ID).eq("item_id", IV_KIT_ID).maybeSingle(),
+    supabase.from("order_requests").select("status,unit,qty_actual_ordered,qty_requested,qty_actual_received").eq("item_id", IV_KIT_ID)
+      .in("status", ["PENDING", "ORDERED", "AWAITING", "BACKORDERED", "ISSUE"]).limit(1000),
+  ]);
+  if (item.error || stock.error || orders.error || item.data?.unit !== "BX" || item.data.units_per_box !== 100 || !stock.data || orders.data.length >= 1000) return null;
+  const onHand = Number(stock.data.on_hand);
+  const low = Number(item.data.low_level);
+  const par = Number(item.data.par_level);
+  const orderUnitsMatch = orders.data.every(row => ["BX", "BOX"].includes(String(row.unit).trim().toUpperCase()));
+  const onOrder = orderUnitsMatch ? orders.data.filter(row => row.status !== "PENDING").reduce((sum, row) =>
+    sum + Math.max(0, Number(row.qty_actual_ordered ?? row.qty_requested) - Number(row.qty_actual_received ?? 0)), 0) : null;
+  const pending = orders.data.some(row => row.status === "PENDING");
+  return { onHand, low, par, onOrder, pending, suggested: onOrder === null || pending || onHand > low ? 0 : Math.max(0, par - onHand - onOrder) };
+}
+
 type PushSubscriptionRow = {
   endpoint: string;
   p256dh: string;
@@ -135,7 +162,8 @@ export async function GET(req: Request) {
       main_on_hand: request.item_id ? (mainOnHandByItem.get(request.item_id) ?? 0) : null,
     }));
 
-    return NextResponse.json({ ok: true, data: enriched });
+    const ivPilot = await pilotOwner(req, supabase) ? await ivKitPilot(supabase) : null;
+    return NextResponse.json({ ok: true, data: enriched, iv_pilot: ivPilot });
   } catch (error: unknown) {
     return NextResponse.json({ ok: false, error: errorMessage(error) });
   }
@@ -186,6 +214,18 @@ export async function PATCH(req: Request) {
   try {
     const body = await req.json();
     const supabase = getServiceClient();
+
+    if (body.fulfill_iv_kit_box === true) {
+      const actor = await pilotOwner(req, supabase);
+      if (!actor) return NextResponse.json({ ok: false, error: "Sign in as the inventory owner." }, { status: 403 });
+      const id = typeof body.id === "string" ? body.id : "";
+      if (!/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(id)) {
+        return NextResponse.json({ ok: false, error: "Invalid restock request." }, { status: 400 });
+      }
+      const result = await supabase.rpc("fulfill_preop_iv_start_kit", { p_request: id, p_actor: actor });
+      if (result.error) return NextResponse.json({ ok: false, error: result.error.message }, { status: 409 });
+      return NextResponse.json({ ok: true, main_on_hand: result.data });
+    }
 
     if (body.mark_all_seen) {
       const { error } = await supabase
