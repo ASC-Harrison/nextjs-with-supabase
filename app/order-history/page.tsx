@@ -230,28 +230,141 @@ function PurchaseDetails({order}: {order:Order}){
  </div>;
 }
 
-type KayaUpdate={id:number;kind:"ISSUE"|"FOLLOW_UP";item_name:string|null;reference_number:string|null;po_number:string|null;request_note:string|null;response_note:string;acknowledged_at:string;acknowledged_by:string};
-function KayaUpdates(){
- const [updates,setUpdates]=useState<KayaUpdate[]>([]),[error,setError]=useState(""),[loading,setLoading]=useState(true),[reload,setReload]=useState(0),[limit,setLimit]=useState(40);
- useEffect(()=>{let active=true;setLoading(true);setError("");
-  void supabase.from("order_acknowledgment_notes").select("id,kind,item_name,reference_number,po_number,request_note,response_note,acknowledged_at,acknowledged_by").order("id",{ascending:false}).limit(limit).then(({data,error})=>{
-   if(!active)return;
-   if(error)setError("Could not load Kaya’s updates. Try refreshing.");else setUpdates((data??[]) as KayaUpdate[]);
-   setLoading(false);
-  });
-  return ()=>{active=false;};
- },[reload,limit]);
- return <section aria-label="Kaya Updates" style={{marginTop:12}}>
-  <p>Notes Kaya submitted when acknowledging issues and follow-ups. Saved notes stay here after the original request is closed or replaced.</p>
-  <button type="button" className="back-btn" disabled={loading} onClick={()=>setReload(n=>n+1)}>Refresh updates</button>
-  {error?<p role="alert">{error}</p>:loading?<p role="status">Loading Kaya’s updates…</p>:updates.length===0?<p>No acknowledgment notes yet.</p>:updates.map(u=><article key={u.id} className="tl-card" style={{marginTop:10}}>
-   <strong>{u.kind==="ISSUE"?"Issue":"Follow-up"} · {u.item_name||"Order item"}</strong>
-   <p>{u.reference_number?`REF ${u.reference_number} · `:""}{u.po_number?`PO #${u.po_number} · `:""}{u.acknowledged_by} · {new Date(u.acknowledged_at).toLocaleString("en-US",{timeZone:"America/Chicago"})} Central</p>
-   {u.request_note&&<p><strong>Original request:</strong> {u.request_note}</p>}
-   <p style={{whiteSpace:"pre-wrap",overflowWrap:"anywhere"}}><strong>Kaya’s update:</strong> {u.response_note}</p>
-  </article>)}
-  {!loading&&updates.length===limit&&<button type="button" className="back-btn" onClick={()=>setLimit(n=>n+40)}>Show more updates</button>}
- </section>;
+type KayaUpdate = {
+  id: number;
+  order_id: string | null;
+  kind: "ISSUE" | "FOLLOW_UP";
+  item_name: string | null;
+  reference_number: string | null;
+  po_number: string | null;
+  request_note: string | null;
+  response_note: string;
+  acknowledged_at: string;
+  acknowledged_by: string;
+};
+
+type KayaOrder = Pick<Order,
+  "id" | "status" | "vendor" | "unit" | "reference_number" | "po_number" |
+  "shipping_tracking_number" | "created_at" | "confirmed_at" | "confirmed_by" |
+  "expected_delivery_date" | "received_at" | "received_by" | "qty_requested" |
+  "qty_actual_ordered" | "qty_actual_received" | "ordered_total" | "item_note" |
+  "receipt_exception_type" | "receipt_exception_note" | "receipt_pickup_required"
+>;
+
+const centralDateTime = new Intl.DateTimeFormat("en-US", {
+  timeZone: "America/Chicago", dateStyle: "medium", timeStyle: "short",
+});
+const calendarDate = new Intl.DateTimeFormat("en-US", { timeZone: "UTC", dateStyle: "medium" });
+function orderDetailTime(value: string | null) {
+  return value ? centralDateTime.format(new Date(value)) + " CT" : "Not recorded";
+}
+function kayaOrderDetails(order: KayaOrder, update: KayaUpdate) {
+  const unit = order.unit ? " " + order.unit : "";
+  const quantity = (value: number | null) => value == null ? "Not recorded" : `${value}${unit}`;
+  const received = order.qty_actual_received ?? (order.received_at || order.status === "RECEIVED" ? null : 0);
+  const remaining = order.qty_actual_ordered == null || received == null || order.status === "CANCELLED"
+    ? null : Math.max(0, order.qty_actual_ordered - received);
+  const remainingLabel = order.status === "RECEIVED" ? "Unreceived balance (order closed)" : "Remaining";
+  return [
+    ["Order status", order.status === "AWAITING" ? "Awaiting delivery" : order.status.toLowerCase().replace(/^./, char => char.toUpperCase())],
+    ["Vendor", order.vendor || "Not recorded"],
+    ["Reference #", order.reference_number || update.reference_number || "Not recorded"],
+    ["PO #", order.po_number || update.po_number || "Not recorded"],
+    ["Shipping / tracking #", order.shipping_tracking_number || "Not recorded"],
+    ["Requested", orderDetailTime(order.created_at)],
+    ["Ordered", orderDetailTime(order.confirmed_at)],
+    ["Expected delivery", order.expected_delivery_date ? calendarDate.format(new Date(order.expected_delivery_date.slice(0, 10) + "T00:00:00Z")) : "No date entered"],
+    ["Last receipt recorded", order.received_at ? orderDetailTime(order.received_at) : "No receipt date recorded"],
+    ["Qty requested", quantity(order.qty_requested)],
+    ["Qty ordered", quantity(order.qty_actual_ordered)],
+    ["Qty received", quantity(received)],
+    [remainingLabel, order.status === "CANCELLED" ? "Not applicable" : quantity(remaining)],
+    ...(order.confirmed_by ? [["Ordered by", order.confirmed_by]] : []),
+    ...(order.received_by ? [["Received by", order.received_by]] : []),
+    ...(order.ordered_total != null ? [["Ordered total", purchaseMoney(Number(order.ordered_total))]] : []),
+    ...(order.item_note ? [["Item / package info", order.item_note]] : []),
+    ...(order.receipt_exception_type ? [["Receiving issue", order.receipt_exception_type]] : []),
+    ...(order.receipt_pickup_required ? [["Pickup required", "Yes"]] : []),
+    ...(order.receipt_exception_note ? [["Receiving note", order.receipt_exception_note]] : []),
+  ];
+}
+
+function KayaUpdates() {
+  const [updates, setUpdates] = useState<KayaUpdate[]>([]);
+  const [orderDetails, setOrderDetails] = useState<Map<string, KayaOrder>>(new Map());
+  const [error, setError] = useState("");
+  const [detailsError, setDetailsError] = useState(false);
+  const [loading, setLoading] = useState(true);
+  const [reload, setReload] = useState(0);
+  const [limit, setLimit] = useState(40);
+  useEffect(() => {
+    const refresh = () => setReload(n => n + 1);
+    window.addEventListener("focus", refresh);
+    return () => window.removeEventListener("focus", refresh);
+  }, []);
+  useEffect(() => {
+    let active = true;
+    setLoading(true);
+    setError("");
+    setDetailsError(false);
+    async function load() {
+      try {
+        const result = await supabase.from("order_acknowledgment_notes")
+          .select("id,order_id,kind,item_name,reference_number,po_number,request_note,response_note,acknowledged_at,acknowledged_by")
+          .order("id", { ascending: false }).limit(limit);
+        if (!active) return;
+        if (result.error) throw result.error;
+        const notes = (result.data ?? []) as KayaUpdate[];
+        setUpdates(notes);
+        const ids = [...new Set(notes.flatMap(note => note.order_id ? [note.order_id] : []))];
+        const details = new Map<string, KayaOrder>();
+        // Find the exact historical order, even if it is not in the main history page.
+        for (let i = 0; i < ids.length; i += 40) {
+          const batch = await supabase.from("order_requests").select(
+            "id,status,vendor,unit,reference_number,po_number,shipping_tracking_number,created_at,confirmed_at,confirmed_by,expected_delivery_date,received_at,received_by,qty_requested,qty_actual_ordered,qty_actual_received,ordered_total,item_note,receipt_exception_type,receipt_exception_note,receipt_pickup_required"
+          ).in("id", ids.slice(i, i + 40));
+          if (!active) return;
+          if (batch.error) {
+            setDetailsError(true);
+            continue;
+          }
+          for (const order of (batch.data ?? []) as KayaOrder[]) details.set(order.id, order);
+        }
+        if (active) setOrderDetails(details);
+      } catch {
+        if (active) setError("Could not load Kaya’s updates. Try refreshing.");
+      } finally {
+        if (active) setLoading(false);
+      }
+    }
+    void load();
+    return () => { active = false; };
+  }, [reload, limit]);
+
+  return <section aria-label="Kaya Updates" style={{ marginTop: 12 }}>
+    <p>Kaya’s acknowledgment notes stay here after the request is closed. Order details show the latest information recorded in the app.</p>
+    <button type="button" className="back-btn" disabled={loading} onClick={() => setReload(n => n + 1)}>Refresh updates</button>
+    {detailsError && !loading && <p role="alert">Some order details couldn’t be loaded. Try refreshing.</p>}
+    {error ? <p role="alert">{error}</p> : loading ? <p role="status">Loading Kaya’s updates…</p> : updates.length === 0 ? <p>No acknowledgment notes yet.</p> : updates.map(update => {
+      const order = update.order_id ? orderDetails.get(update.order_id) : undefined;
+      return <article key={update.id} className="tl-card" style={{ marginTop: 10 }}>
+        <strong>{update.kind === "ISSUE" ? "Issue" : "Follow-up"} · {update.item_name || "Order item"}</strong>
+        <p>{update.reference_number ? `REF ${update.reference_number} · ` : ""}{update.po_number ? `PO #${update.po_number} · ` : ""}{update.acknowledged_by} · {orderDetailTime(update.acknowledged_at)}</p>
+        {update.request_note && <p><strong>Original request:</strong> {update.request_note}</p>}
+        <p style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}><strong>Kaya’s update:</strong> {update.response_note}</p>
+        {order ? <div style={{ marginTop: 10, paddingTop: 10, borderTop: "1px solid #334155" }}>
+          <strong>Order details</strong>
+          <dl style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 150px), 1fr))", gap: "8px 12px", marginTop: 8 }}>
+            {kayaOrderDetails(order, update).map(([label, value]) => <div key={label}>
+              <dt style={{ color: "#94a3b8", fontSize: 12 }}>{label}</dt>
+              <dd style={{ margin: 0, overflowWrap: "anywhere", whiteSpace: "pre-wrap" }}>{value}</dd>
+            </div>)}
+          </dl>
+        </div> : <p style={{ marginTop: 8, color: "#94a3b8" }}>Original order details are unavailable. Kaya’s note is still saved.</p>}
+      </article>;
+    })}
+    {!loading && !error && updates.length === limit && <button type="button" className="back-btn" onClick={() => setLimit(n => n + 40)}>Show more updates</button>}
+  </section>;
 }
 
 export default function OrderHistoryPage() {
@@ -1169,7 +1282,7 @@ This does NOT add ${qtyThisDelivery} to the inventory count. Use “Add to Inven
 
           {orderView!=="KAYA_UPDATES"&&<div className="count">Showing {filtered.length} of {totalOrders} orders</div>}
 
-          {orderView==="KAYA_UPDATES" ? <KayaUpdates/> : loading ? (
+          {orderView==="KAYA_UPDATES" ? <KayaUpdates /> : loading ? (
             <div className="loading">Loading order history…</div>
           ) : filtered.length === 0 ? (
             <div className="empty">No orders match your filters.</div>
