@@ -210,6 +210,7 @@ export async function middleware(request: NextRequest) {
       (pathname === "/api/restock-request" &&
         (request.method === "GET" || request.method === "POST")) ||
       (pathname === "/api/orders/mark-ordered" && request.method === "POST") ||
+      (pathname === "/api/orders/issue-photos" && request.method === "GET") ||
       (pathname === "/api/push-subscribe" && request.method === "POST") ||
       (pathname === "/api/message-kaya" &&
         (request.method === "GET" || request.method === "PATCH"));
