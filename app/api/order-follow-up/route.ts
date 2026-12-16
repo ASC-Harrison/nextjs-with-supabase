@@ -2,7 +2,6 @@ import { NextResponse } from "next/server";
 import { Resend } from "resend";
 import { supabaseAdmin } from "@/lib/supabaseAdmin";
 
-const resend = new Resend(process.env.RESEND_API_KEY);
 const ALLOWED_ROLES = ["admin", "staff", "preop"];
 import {ORDERING_EMAIL} from "@/lib/ordering-contact";
 
@@ -61,7 +60,7 @@ export async function POST(req: Request) {
     if (order.last_follow_up_at) {
       const secondsSinceLast = (Date.now() - new Date(order.last_follow_up_at).getTime()) / 1000;
       if (secondsSinceLast < 60) {
-        return NextResponse.json({ ok:false, error:"A follow-up was just sent for this item. Please wait one minute before sending another." }, { status:429 });
+        return NextResponse.json({ ok:false, error:"A follow-up was just saved for this item. Please wait one minute before sending another." }, { status:429 });
       }
     }
 
@@ -75,9 +74,28 @@ export async function POST(req: Request) {
       0
     );
 
-    const { error:emailError } = await resend.emails.send({
+    const count = Number(order.follow_up_count || 0) + 1;
+    let save = supabaseAdmin
+      .from("order_requests")
+      .update({
+        last_follow_up_note:note,
+        last_follow_up_by:senderName,
+        last_follow_up_at:sentAt,
+        follow_up_count:count,
+        follow_up_acknowledged_at:null,
+        follow_up_acknowledged_by:null,
+      })
+      .eq("id", order.id).eq("status", order.status);
+    save=order.last_follow_up_at?save.eq("last_follow_up_at",order.last_follow_up_at):save.is("last_follow_up_at",null);
+    const {data:saved,error:updateError}=await save.select("id").maybeSingle();
+    if (updateError) throw updateError;
+    if (!saved) return NextResponse.json({ok:false,error:"This order changed while you were writing. Refresh and try again."},{status:409});
+
+    let emailAccepted=false;
+    try {
+    const { data:emailData, error:emailError } = await new Resend(process.env.RESEND_API_KEY).emails.send({
       from:"Baxter ASC <orders@ascinventory.com>",
-      to:ORDERING_EMAIL,
+      to:[ORDERING_EMAIL],
       subject:`Follow-up Needed — ${order.item_name} — Baxter ASC`,
       html:`
         <div style="background:#f8fafc;padding:28px;font-family:Arial,sans-serif;color:#0f172a;">
@@ -102,26 +120,15 @@ export async function POST(req: Request) {
           </div>
         </div>`,
     });
-    if (emailError) {
-      return NextResponse.json({ ok:false, error:emailError.message }, { status:502 });
+      emailAccepted=!emailError&&Boolean(emailData?.id);
+      if(!emailAccepted)console.warn("order-follow-up email not accepted",{orderId:order.id,providerCode:emailError?.name??"missing_id"});
+    }catch{
+      console.warn("order-follow-up email request failed",{orderId:order.id});
     }
-
-    const count = Number(order.follow_up_count || 0) + 1;
-    const { error:updateError } = await supabaseAdmin
-      .from("order_requests")
-      .update({
-        last_follow_up_note:note,
-        last_follow_up_by:senderName,
-        last_follow_up_at:sentAt,
-        follow_up_count:count,
-        follow_up_acknowledged_at:null,
-        follow_up_acknowledged_by:null,
-      })
-      .eq("id", order.id);
-    if (updateError) throw updateError;
 
     return NextResponse.json({
       ok:true,
+      email_accepted:emailAccepted,
       follow_up:{ note, sent_by:senderName, sent_at:sentAt, count },
     });
   } catch (error) {
