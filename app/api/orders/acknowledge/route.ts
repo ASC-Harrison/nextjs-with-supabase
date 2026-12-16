@@ -22,34 +22,16 @@ export async function POST(req: Request) {
     const kind = body?.kind === "ISSUE" ? "ISSUE" : body?.kind === "FOLLOW_UP" ? "FOLLOW_UP" : "";
     if (!orderId || !kind) return NextResponse.json({ ok:false, error:"Order and acknowledgment type are required" }, { status:400 });
 
-    const { data:current, error:readError } = await supabaseAdmin.from("order_requests")
-      .select("id,status,last_follow_up_at,issue_reported_at").eq("id", orderId).maybeSingle();
-    if (readError) throw readError;
-    if (!current) return NextResponse.json({ ok:false, error:"Order not found" }, { status:404 });
-    if (kind === "FOLLOW_UP" && !current.last_follow_up_at) {
-      return NextResponse.json({ ok:false, error:"There is no follow-up to acknowledge" }, { status:409 });
+    const note=typeof body?.note==="string"?body.note.trim():"";
+    const requestedAt=typeof body?.request_at==="string"?body.request_at:"";
+    if (!note || note.length>1500 || !Number.isFinite(Date.parse(requestedAt))) {
+      return NextResponse.json({ok:false,error:"Enter a response note (up to 1,500 characters) and refresh if needed."},{status:400});
     }
-    if (kind === "ISSUE" && (current.status !== "ISSUE" || !current.issue_reported_at)) {
-      return NextResponse.json({ ok:false, error:"This issue is no longer open" }, { status:409 });
-    }
-
-    const acknowledgedAt = new Date().toISOString();
-    const acknowledgedBy =
-      (typeof authData.user.user_metadata?.full_name === "string" && authData.user.user_metadata.full_name.trim()) ||
-      authData.user.email || "Kaya";
-    const update = kind === "FOLLOW_UP"
-      ? { follow_up_acknowledged_at:acknowledgedAt, follow_up_acknowledged_by:acknowledgedBy }
-      : { issue_acknowledged_at:acknowledgedAt, issue_acknowledged_by:acknowledgedBy };
-
-    let query = supabaseAdmin.from("order_requests").update(update).eq("id", orderId);
-    query = kind === "FOLLOW_UP"
-      ? query.eq("last_follow_up_at", current.last_follow_up_at)
-      : query.eq("status", "ISSUE").eq("issue_reported_at", current.issue_reported_at);
-    const { data:order, error } = await query
-      .select("id,follow_up_acknowledged_at,follow_up_acknowledged_by,issue_acknowledged_at,issue_acknowledged_by")
-      .maybeSingle();
-    if (error) throw error;
-    if (!order) return NextResponse.json({ ok:false, error:"This order changed. Refresh and try again." }, { status:409 });
+    const {data:order,error}=await supabaseAdmin.rpc("save_order_acknowledgment_note",{
+      p_order:orderId,p_kind:kind,p_request_at:requestedAt,p_by:"Kaya",p_note:note,
+    });
+    if(error)throw error;
+    if(!order)return NextResponse.json({ok:false,error:"This issue or follow-up changed or was already acknowledged. Refresh and try again."},{status:409});
     return NextResponse.json({ ok:true, order });
   } catch (error) {
     return NextResponse.json({ ok:false, error:error instanceof Error ? error.message : "Could not save acknowledgment" }, { status:500 });
