@@ -390,17 +390,70 @@ async function prepareShippingPhoto(file: File): Promise<Blob> {
   } finally { URL.revokeObjectURL(url); }
 }
 
-function IssueShippingPhotos({ orderId, issueAt, canUpload }: { orderId: string; issueAt?: string | null; canUpload: boolean }) {
-  type ShippingPhoto = { name: string; created_at: string };
-  const [open, setOpen] = useState(false);
+type ShippingPhoto = { name: string; created_at: string };
+
+async function requestShippingPhoto(orderId: string, args: Record<string, string> = {}, body?: Blob, signal?: AbortSignal) {
+  const { data } = await supabase.auth.getSession();
+  if (!data.session) throw new Error("Sign in to access shipping photos.");
+  const headers: Record<string, string> = { Authorization: "Bearer " + data.session.access_token };
+  if (body) headers["Content-Type"] = "image/jpeg";
+  const query = new URLSearchParams({ order_id: orderId, ...args });
+  const res = await fetch("/api/orders/issue-photos?" + query, { method: body ? "POST" : "GET", body, headers, cache: "no-store", signal });
+  if (!res.ok) {
+    const json = await res.json().catch(() => ({}));
+    throw new Error(json.error || "Could not access shipping photos.");
+  }
+  return res;
+}
+
+function ShippingPhotoPreview({ orderId, photo }: { orderId: string; photo: ShippingPhoto }) {
+  const [url, setUrl] = useState("");
+  const [error, setError] = useState("");
+  const [retry, setRetry] = useState(0);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    let objectUrl = "";
+    setUrl("");
+    setError("");
+    void (async () => {
+      try {
+        const response = await requestShippingPhoto(orderId, {photo: photo.name}, undefined, controller.signal);
+        const blob = await response.blob();
+        if (controller.signal.aborted) return;
+        objectUrl = URL.createObjectURL(blob);
+        setUrl(objectUrl);
+      } catch (err) {
+        if (!controller.signal.aborted) setError(err instanceof Error ? err.message : "Photo unavailable.");
+      }
+    })();
+    return () => {
+      controller.abort();
+      if (objectUrl) URL.revokeObjectURL(objectUrl);
+    };
+  }, [orderId, photo.name, retry]);
+
+  return <figure style={{margin:"8px 0 12px"}}>
+    <figcaption style={{fontSize:12,color:"#94a3b8",marginBottom:6}}>
+      Attached {new Date(photo.created_at).toLocaleString("en-US",{timeZone:"America/Chicago"})}
+    </figcaption>
+    {url ? <a href={url} target="_blank" rel="noreferrer">
+      <img src={url} alt="Attached shipping sheet. Tap to open full size." style={{display:"block",maxWidth:"100%",maxHeight:500,objectFit:"contain",borderRadius:6}} />
+    </a> : error ? <div role="alert" style={{color:"#fca5a5"}}>{error} <button type="button" className="back-btn" onClick={()=>setRetry(n=>n+1)}>Retry photo</button></div> : <p role="status">Loading photo…</p>}
+  </figure>;
+}
+
+function IssueShippingPhotos({ orderId, issueAt, canUpload, activeIssue }: { orderId: string; issueAt?: string | null; canUpload: boolean; activeIssue: boolean }) {
+  const [open, setOpen] = useState(activeIssue);
   const [photos, setPhotos] = useState<ShippingPhoto[] | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [message, setMessage] = useState("");
   const [preview, setPreview] = useState<Blob | null>(null);
   const [previewUrl, setPreviewUrl] = useState("");
-  const [shown, setShown] = useState("");
-  const [shownUrl, setShownUrl] = useState("");
+  const [loadingPhotos, setLoadingPhotos] = useState(open);
+  const [listError, setListError] = useState("");
+  const [retryList, setRetryList] = useState(0);
   const camera = useRef<HTMLInputElement>(null);
   const picker = useRef<HTMLInputElement>(null);
   useEffect(() => {
@@ -409,21 +462,27 @@ function IssueShippingPhotos({ orderId, issueAt, canUpload }: { orderId: string;
     setPreviewUrl(url);
     return () => URL.revokeObjectURL(url);
   }, [preview]);
-  useEffect(() => () => { if (shownUrl) URL.revokeObjectURL(shownUrl); }, [shownUrl]);
-
-  async function request(args: Record<string, string> = {}, body?: Blob) {
-    const { data } = await supabase.auth.getSession();
-    if (!data.session) throw new Error("Sign in to access shipping photos.");
-    const headers: Record<string, string> = { Authorization: "Bearer " + data.session.access_token };
-    if (body) headers["Content-Type"] = "image/jpeg";
-    const query = new URLSearchParams({ order_id: orderId, ...args });
-    const res = await fetch("/api/orders/issue-photos?" + query, { method: body ? "POST" : "GET", body, headers, cache: "no-store" });
-    if (!res.ok) {
-      const json = await res.json().catch(() => ({}));
-      throw new Error(json.error || "Could not access shipping photos.");
-    }
-    return res;
-  }
+  useEffect(() => {
+    if (activeIssue) setOpen(true);
+  }, [activeIssue]);
+  useEffect(() => {
+    if (!open) return;
+    const controller = new AbortController();
+    setLoadingPhotos(true);
+    setListError("");
+    void (async () => {
+      try {
+        const response = await requestShippingPhoto(orderId, {}, undefined, controller.signal);
+        const result = await response.json();
+        if (!controller.signal.aborted) setPhotos(result.photos);
+      } catch (err) {
+        if (!controller.signal.aborted) setListError(err instanceof Error ? err.message : "Could not load shipping photos.");
+      } finally {
+        if (!controller.signal.aborted) setLoadingPhotos(false);
+      }
+    })();
+    return () => controller.abort();
+  }, [open, orderId, retryList]);
 
   async function run(task: () => Promise<void>) {
     if (busy) return;
@@ -444,32 +503,27 @@ function IssueShippingPhotos({ orderId, issueAt, canUpload }: { orderId: string;
   };
 
   return <section style={{marginTop:8}} aria-label="Shipping sheet photos">
-    <button className="back-btn" type="button" aria-expanded={open} onClick={() => {
-      setOpen(!open);
-      if (!open && !photos) void run(async () => setPhotos((await (await request()).json()).photos));
-    }}>{open ? "Hide shipping photos" : canUpload ? "Shipping sheet photos" : "View shipping photos"}</button>
+    <button className="back-btn" type="button" aria-expanded={open} disabled={busy} onClick={() => setOpen(!open)}>
+      {open ? "Hide shipping photos" : canUpload ? "Shipping sheet photos" : "View shipping photos"}
+    </button>
     {open && <div style={{marginTop:8}}>
       {busy && <p role="status">Working…</p>}
       {error && <p role="alert" style={{color:"#fca5a5"}}>{error}</p>}
       {message && <p role="status" style={{color:"#6ee7b7"}}>{message}</p>}
-      {photos?.length === 0 && <p>No shipping photos attached.</p>}
-      {photos?.map(photo => <button key={photo.name} type="button" className="back-btn" disabled={busy} style={{display:"block",margin:"4px 0"}} onClick={() => void run(async () => {
-        if (shown === photo.name) { setShown(""); setShownUrl(""); return; }
-        const blob = await (await request({photo:photo.name})).blob();
-        setShownUrl(URL.createObjectURL(blob)); setShown(photo.name);
-      })}>{shown === photo.name ? "Hide photo" : "View photo"} · {new Date(photo.created_at).toLocaleString("en-US",{timeZone:"America/Chicago"})}</button>)}
-      {!photos && !busy && <button type="button" className="back-btn" onClick={() => void run(async () => setPhotos((await (await request()).json()).photos))}>Retry loading photos</button>}
-      {shownUrl && <a href={shownUrl} target="_blank" rel="noreferrer"><img src={shownUrl} alt="Attached shipping sheet. Open full size." style={{display:"block",maxWidth:"100%",maxHeight:500,marginTop:8}} /></a>}
+      {loadingPhotos && <p role="status">Loading shipping photos…</p>}
+      {listError && <div role="alert" style={{color:"#fca5a5"}}>{listError} <button type="button" className="back-btn" disabled={busy} onClick={()=>setRetryList(n=>n+1)}>Retry loading photos</button></div>}
+      {!loadingPhotos && !listError && photos?.length === 0 && <p>No shipping photos attached.</p>}
+      {photos?.map(photo => <ShippingPhotoPreview key={photo.name} orderId={orderId} photo={photo}/>)}
       {canUpload && issueAt && <>
         <p>Use a packing slip only. Make sure no patient names, labels or other patient information are visible.</p>
         <input ref={camera} type="file" accept="image/*" capture="environment" hidden onChange={e=>{choose(e.target.files?.[0]);e.target.value="";}}/>
         <input ref={picker} type="file" accept="image/*" hidden onChange={e=>{choose(e.target.files?.[0]);e.target.value="";}}/>
-        <button className="back-btn" type="button" disabled={busy} onClick={()=>camera.current?.click()}>Take photo</button>{" "}
-        <button className="back-btn" type="button" disabled={busy} onClick={()=>picker.current?.click()}>Choose photo</button>
+        <button className="back-btn" type="button" disabled={busy || loadingPhotos} onClick={()=>camera.current?.click()}>Take photo</button>{" "}
+        <button className="back-btn" type="button" disabled={busy || loadingPhotos} onClick={()=>picker.current?.click()}>Choose photo</button>
         {preview && <>
           {previewUrl && <img src={previewUrl} alt="Review the photo before attaching it" style={{display:"block",maxWidth:"100%",maxHeight:420,margin:"8px 0"}}/>}
-          <button type="button" className="back-btn" disabled={busy} onClick={() => void run(async () => {
-            const result = await (await request({issue_at:issueAt}, preview)).json();
+          <button type="button" className="back-btn" disabled={busy || loadingPhotos} onClick={() => void run(async () => {
+            const result = await (await requestShippingPhoto(orderId, {issue_at:issueAt}, preview)).json();
             setPhotos(prev => [result.photo, ...(prev ?? [])]);
             setPreview(null);
             setMessage("Photo attached to this order.");
@@ -1499,7 +1553,7 @@ This does NOT add ${qtyThisDelivery} to the inventory count. Use “Add to Inven
                       </div>
                     )}
                     {!isAndrea && isKaya !== null &&
-                      <IssueShippingPhotos orderId={order.id} issueAt={order.issue_reported_at}
+                      <IssueShippingPhotos key={order.id} orderId={order.id} issueAt={order.issue_reported_at} activeIssue={order.status === "ISSUE"}
                         canUpload={!isKaya && order.status === "ISSUE" && Boolean(order.issue_reported_at)} />}
                     {order.last_follow_up_note && order.last_follow_up_at && (
                       <div style={{ fontSize:11, color:"#d8b4fe", marginTop:8, background:"rgba(168,85,247,0.08)", border:"1px solid rgba(168,85,247,0.25)", borderRadius:7, padding:"7px 9px", lineHeight:1.45 }}>
