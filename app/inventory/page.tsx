@@ -296,6 +296,53 @@ function TabBtn({active,onClick,children}:{active:boolean;onClick:()=>void;child
 function ModeBtn({active,danger,onClick,children}:{active:boolean;danger?:boolean;onClick:()=>void;children:React.ReactNode}){return <button onClick={onClick} className={`mode-btn ${danger?"mode-use":"mode-rst"} ${active?"on":"off"}`}>{children}</button>;}
 function QtyBtn({onClick,children}:{onClick:()=>void;children:React.ReactNode}){return <button type="button" onClick={(e)=>{e.preventDefault();e.stopPropagation();onClick();}} className="qty-btn">{children}</button>;}
 
+function ScanReorderSwitch({ itemId }: { itemId: string }) {
+  const [data,setData]=useState<{enabled:boolean;eligible:boolean;low:number|null;par:number|null}|null>(null);
+  const [busy,setBusy]=useState(false);
+  const [message,setMessage]=useState("");
+  async function call(enabled?: boolean) {
+    const { data: { session } } = await supabase.auth.getSession();
+    if (!session) throw new Error("Please sign in again.");
+    const res = await fetch("/api/admin/scan-reorder?item_id="+encodeURIComponent(itemId), {
+      method: enabled===undefined ? "GET" : "POST",
+      headers: { Authorization: `Bearer ${session.access_token}`, "Content-Type":"application/json" },
+      cache:"no-store",
+      ...(enabled===undefined ? {} : { body:JSON.stringify({ enabled }) }),
+    });
+    const result=await res.json();
+    if (!res.ok || !result.ok) throw new Error(result.error || "Could not load the auto-add setting.");
+    return result;
+  }
+  useEffect(()=>{
+    let active=true;
+    void call().then(d=>{if(active)setData(d);}).catch(e=>{if(active)setMessage(e instanceof Error?e.message:"Could not load the setting.");});
+    return ()=>{active=false;};
+  },[itemId]); // eslint-disable-line react-hooks/exhaustive-deps
+  async function toggle(enabled:boolean) {
+    if (busy || !data || (enabled && !data.eligible)) return;
+    if (enabled && !window.confirm("Does the vendor sell this item individually? Enable only if the item is both counted and purchased by the each.")) return;
+    setBusy(true);
+    setMessage("");
+    try {
+      setData(await call(enabled));
+      setMessage(enabled ? "On. Future Use transactions can add this item to your draft Order List." : "Off. Existing draft items were not changed.");
+    } catch(e) { setMessage(e instanceof Error ? e.message : "Could not save the setting."); }
+    finally { setBusy(false); }
+  }
+  return <div className="c-panel mb3">
+    <div className="s-title">Reorder after stock use</div>
+    <label className="chk-row">
+      <input type="checkbox" role="switch" checked={data?.enabled??false} disabled={busy||!data||(!data.eligible&&!data.enabled)}
+        onChange={e=>void toggle(e.target.checked)}/>
+      <span>Auto-add to Order List</span>
+    </label>
+    <p style={{fontSize:12,color:"var(--text2)"}}>For items counted and bought individually. Uses saved building-wide Low and PAR levels. Draft only; nothing is sent.</p>
+    {data && <p style={{fontSize:12,color:"var(--text2)"}}>Saved Low: {data.low??"Not set"} · Saved PAR: {data.par??"Not set"}</p>}
+    {data && !data.eligible && <p style={{fontSize:12,color:"var(--text2)"}}>Requires an active EA item with no box pack and a saved PAR above Low. Save item settings first, then reopen this screen.</p>}
+    {message && <p role="status">{message}</p>}
+  </div>;
+}
+
 export default function InventoryPage() {
   const router = useRouter();
   useSessionTimeout();
@@ -326,6 +373,7 @@ export default function InventoryPage() {
   const [staffName,setStaffName]=useState("");
   const [audit,setAudit]=useState<AuditEvent[]>([]);
   const [scannerOpen,setScannerOpen]=useState(false);
+  const [isInventoryOwner,setIsInventoryOwner]=useState(false);
   const [totals,setTotals]=useState<BuildingTotalRow[]>([]);
   const [totalsLoading,setTotalsLoading]=useState(false);
   const [totalsError,setTotalsError]=useState("");
@@ -423,6 +471,7 @@ export default function InventoryPage() {
       if(data.session?.user){
         const sessionName = data.session.user.user_metadata?.full_name || data.session.user.email || "";
         const email = data.session.user.email || "";
+        setIsInventoryOwner(email.trim().toLowerCase()==="hogstud800@gmail.com");
         if(sessionName){
           setStaffName(sessionName);
           try{localStorage.setItem(LS.STAFF, sessionName);}catch{}
@@ -1164,6 +1213,7 @@ export default function InventoryPage() {
               <button onClick={async()=>{const n=parseIntSafe(parInput);if(n===null||n<0)return alert("Enter a valid PAR (0 or more).");const res=await fetch("/api/building-inventory/update",{method:"POST",headers:{"Content-Type":"application/json"},cache:"no-store",body:JSON.stringify({item_id:totalsEditRow.item_id,action:"SET_PAR",par_level:n})});const json=await res.json();if(!json.ok)return alert(`PAR update failed: ${json.error}`);pushAudit({action:"TOTALS_ADJUST",details:`PAR Set Item=${totalsEditRow.name} Par=${n}`});setTotalsEditOpen(false);await loadTotals();}} className="btn btn-ac s0">Set PAR</button>
             </div>
           </div>
+          {isInventoryOwner && <ScanReorderSwitch key={totalsEditRow.item_id} itemId={totalsEditRow.item_id}/>}
           <div className="c-panel mb3">
             <div className="s-title">Item details</div>
             <div className="g2 mt2">
