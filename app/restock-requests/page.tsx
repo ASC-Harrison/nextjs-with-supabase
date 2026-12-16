@@ -85,6 +85,7 @@ export default function RestockRequestsPage() {
   const [requests, setRequests] = useState<Request[]>([]);
   const [loading, setLoading] = useState(true);
   const [ivPilot, setIvPilot] = useState<IVKitPilot | null>(null);
+  const [ivRefillMessage, setIvRefillMessage] = useState("");
   const [staffName, setStaffName] = useState("Admin");
   const [updating, setUpdating] = useState<string | null>(null);
   const [takingOut, setTakingOut] = useState<string | null>(null);
@@ -129,6 +130,7 @@ export default function RestockRequestsPage() {
   async function fulfillIVKit(request: Request) {
     if (takingOut || updating || !ivPilot || request.item_id !== IV_KIT_ID || request.requested_from !== "Pre-Op/PACU") return;
     setTakingOut(request.id);
+    setIvRefillMessage("");
     try {
       const { data: { session } } = await supabase.auth.getSession();
       if (!session) throw new Error("Please sign in again.");
@@ -139,6 +141,16 @@ export default function RestockRequestsPage() {
       });
       const json = await response.json();
       if (!response.ok || !json.ok) throw new Error(json.error || "Could not fulfill this request.");
+      const messages: Record<string,string> = {
+        added: "Refill recorded. One replacement box was added to your shared Order List for review.",
+        already_in_draft: "Refill recorded. IV Start Kits are already on your Order List.",
+        already_requested: "Refill recorded. There's already an open order or request for IV Start Kits.",
+        not_needed: "Refill recorded. No replacement box was needed.",
+      };
+      setIvRefillMessage(messages[json.draft_result] || "Refill recorded.");
+      if (json.draft_result === "added" || json.draft_result === "already_in_draft") {
+        void orderDraft.flush().catch(() => {});
+      }
     } catch (error: unknown) {
       alert(error instanceof Error ? error.message : "Could not verify the refill. Refresh before trying again.");
     } finally {
@@ -271,6 +283,7 @@ export default function RestockRequestsPage() {
         <div className="wrap">
           {ivPilot && <section aria-label="IV Start Kit reorder" className="req-card">
             <div className="req-name">Pre-Op IV Start Kit · Ref 01B1153A</div>
+            {ivRefillMessage && <p className="takeout-msg" role="status">{ivRefillMessage}</p>}
             <p className="req-meta">Main Sterile Supply: {ivPilot.onHand} BX · Reorder at {ivPilot.low} BX · Target {ivPilot.par} BX · 100 kits per box</p>
             <p className="takeout-msg">{orderDraft.items[IV_KIT_ID] !== undefined ? "Already in the shared order list."
               : ivPilot.pending ? "An order request is already pending. Check it before adding more."
@@ -324,7 +337,7 @@ export default function RestockRequestsPage() {
                               onClick={() => void fulfillIVKit(r)}>
                               {takingOut === r.id ? "Updating…" : "Filled · 1 box (100 kits)"}
                             </button>
-                            <span className="req-meta">Tap after handing over the box. This deducts it and closes the request.</span>
+                            <span className="req-meta">Tap after handing over the box. This closes the request and adds a replacement to your Order List if needed.</span>
                           </div>
                         ) : <div className="takeout-controls">
                           <div className="qty-control">

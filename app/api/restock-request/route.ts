@@ -11,7 +11,7 @@ async function pilotOwner(req: Request, supabase: ReturnType<typeof getServiceCl
   const header = req.headers.get("authorization");
   if (!header?.startsWith("Bearer ")) return null;
   const { data, error } = await supabase.auth.getUser(header.slice(7));
-  return !error && data.user?.email?.trim().toLowerCase() === "hogstud800@gmail.com" ? data.user.email : null;
+  return !error && data.user?.email?.trim().toLowerCase() === "hogstud800@gmail.com" ? data.user : null;
 }
 
 async function ivKitPilot(supabase: ReturnType<typeof getServiceClient>) {
@@ -28,8 +28,8 @@ async function ivKitPilot(supabase: ReturnType<typeof getServiceClient>) {
   const orderUnitsMatch = orders.data.every(row => ["BX", "BOX"].includes(String(row.unit).trim().toUpperCase()));
   const onOrder = orderUnitsMatch ? orders.data.filter(row => row.status !== "PENDING").reduce((sum, row) =>
     sum + Math.max(0, Number(row.qty_actual_ordered ?? row.qty_requested) - Number(row.qty_actual_received ?? 0)), 0) : null;
-  const pending = orders.data.some(row => row.status === "PENDING");
-  return { onHand, low, par, onOrder, pending, suggested: onOrder === null || pending || onHand > low ? 0 : Math.max(0, par - onHand - onOrder) };
+  const pending = orders.data.some(row => row.status === "PENDING" || row.status === "ISSUE");
+  return { onHand, low, par, onOrder, pending, suggested: onOrder !== 0 || pending || onHand > low || onHand >= par ? 0 : 1 };
 }
 
 type PushSubscriptionRow = {
@@ -222,9 +222,9 @@ export async function PATCH(req: Request) {
       if (!/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(id)) {
         return NextResponse.json({ ok: false, error: "Invalid restock request." }, { status: 400 });
       }
-      const result = await supabase.rpc("fulfill_preop_iv_start_kit", { p_request: id, p_actor: actor });
+      const result = await supabase.rpc("fulfill_preop_iv_start_kit_with_draft", { p_request: id, p_actor: actor.email, p_user_id: actor.id });
       if (result.error) return NextResponse.json({ ok: false, error: result.error.message }, { status: 409 });
-      return NextResponse.json({ ok: true, main_on_hand: result.data });
+      return NextResponse.json({ ok: true, ...result.data });
     }
 
     if (body.mark_all_seen) {
