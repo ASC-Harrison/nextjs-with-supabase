@@ -22,13 +22,28 @@ export async function POST(req: Request) {
     const kind = body?.kind === "ISSUE" ? "ISSUE" : body?.kind === "FOLLOW_UP" ? "FOLLOW_UP" : "";
     if (!orderId || !kind) return NextResponse.json({ ok:false, error:"Order and acknowledgment type are required" }, { status:400 });
 
-    const note=typeof body?.note==="string"?body.note.trim():"";
+    const clearDuplicate = body?.clear_duplicate === true;
+    if (clearDuplicate && kind !== "FOLLOW_UP") {
+      return NextResponse.json({ ok:false, error:"Only a follow-up can be cleared as a duplicate." }, { status:400 });
+    }
+    const note = clearDuplicate
+      ? "Duplicate follow-up cleared. See Kaya’s earlier update for this order."
+      : typeof body?.note === "string" ? body.note.trim() : "";
     const requestedAt=typeof body?.request_at==="string"?body.request_at:"";
     if (!note || note.length>1500 || !Number.isFinite(Date.parse(requestedAt))) {
       return NextResponse.json({ok:false,error:"Enter a response note (up to 1,500 characters) and refresh if needed."},{status:400});
     }
+    if (clearDuplicate) {
+      const prior = await supabaseAdmin.from("order_acknowledgment_notes").select("id")
+        .eq("order_id", orderId).eq("kind", "FOLLOW_UP").eq("acknowledged_by", "Kaya")
+        .lt("request_at", requestedAt).limit(1).maybeSingle();
+      if (prior.error) throw prior.error;
+      if (!prior.data) {
+        return NextResponse.json({ ok:false, error:"No earlier update is saved for this order. Use Acknowledge & Add Note instead." }, { status:409 });
+      }
+    }
     const {data:order,error}=await supabaseAdmin.rpc("save_order_acknowledgment_note",{
-      p_order:orderId,p_kind:kind,p_request_at:requestedAt,p_by:"Kaya",p_note:note,
+      p_order:orderId,p_kind:kind,p_request_at:requestedAt,p_by:clearDuplicate ? "Kaya (duplicate cleared)" : "Kaya",p_note:note,
     });
     if(error)throw error;
     if(!order)return NextResponse.json({ok:false,error:"This issue or follow-up changed or was already acknowledged. Refresh and try again."},{status:409});

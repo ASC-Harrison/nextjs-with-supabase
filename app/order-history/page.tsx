@@ -903,12 +903,14 @@ This does NOT add ${qtyThisDelivery} to the inventory count. Use “Add to Inven
     }
   }
 
-  async function acknowledgeOrder(order: Order, kind: "FOLLOW_UP" | "ISSUE") {
+  async function acknowledgeOrder(order: Order, kind: "FOLLOW_UP" | "ISSUE", clearDuplicate = false) {
     const key=`${order.id}:${kind}`;
     if (acknowledgementSaving) return;
-    const note=window.prompt("What’s going on? Enter an update before acknowledging. Do not include patient information.")?.trim();
-    if(!note)return;
-    if(note.length>1500){alert("Keep the update to 1,500 characters or fewer.");return;}
+    if (clearDuplicate && (!isKaya || kind !== "FOLLOW_UP" || !waitingForFollowUpAcknowledgment(order))) return;
+    if (clearDuplicate && !window.confirm("Clear this duplicate follow-up? Your earlier update and the order will stay as they are.")) return;
+    const note = clearDuplicate ? undefined : window.prompt("What’s going on? Enter an update before acknowledging. Do not include patient information.")?.trim();
+    if (!clearDuplicate && !note) return;
+    if (note && note.length > 1500) { alert("Keep the update to 1,500 characters or fewer."); return; }
     setAcknowledgementSaving(key);
     try {
       const { data:{ session } }=await supabase.auth.getSession();
@@ -916,13 +918,16 @@ This does NOT add ${qtyThisDelivery} to the inventory count. Use “Add to Inven
       const response=await fetch("/api/orders/acknowledge", {
         method:"POST",
         headers:{ "Content-Type":"application/json", Authorization:`Bearer ${session.access_token}` },
-        body:JSON.stringify({ order_id:order.id, kind, note, request_at:kind==="ISSUE"?order.issue_reported_at:order.last_follow_up_at }),
+        body:JSON.stringify({ order_id:order.id, kind, note, clear_duplicate:clearDuplicate, request_at:kind==="ISSUE"?order.issue_reported_at:order.last_follow_up_at }),
       });
       const json=await response.json();
       if (!response.ok || !json.ok) throw new Error(json.error || "Could not save acknowledgment");
       ++historyVersion.current;
-      setOrders(prev=>prev.map(row=>row.id===order.id ? {...row,...json.order} : row));
-      alert("Acknowledged. Your note was saved to Kaya Updates.");
+      setOrders(prev => prev.map(row =>
+        row.id === order.id && (kind === "ISSUE" ? row.issue_reported_at === order.issue_reported_at : row.last_follow_up_at === order.last_follow_up_at)
+          ? { ...row, ...json.order } : row
+      ));
+      alert(clearDuplicate ? "Duplicate follow-up cleared. Your earlier update is still in Kaya Updates." : "Acknowledged. Your note was saved to Kaya Updates.");
     } catch (error) {
       alert(error instanceof Error ? error.message : "Could not save acknowledgment");
     } finally {
@@ -1384,9 +1389,15 @@ This does NOT add ${qtyThisDelivery} to the inventory count. Use “Add to Inven
                         💬 <strong>Last follow-up:</strong> {order.last_follow_up_note}<br />
                         <span style={{ color:"#64748b" }}>{order.last_follow_up_by || "Staff"} · {formatTime(order.last_follow_up_at)}{(order.follow_up_count || 0) > 1 ? ` · ${order.follow_up_count} follow-ups` : ""}</span>
                         {order.follow_up_acknowledged_at ? (
-                          <><br /><span style={{color:"#6ee7b7"}}>✓ Acknowledged by {order.follow_up_acknowledged_by || "Kaya"} · {formatTime(order.follow_up_acknowledged_at)}</span></>
+                          <><br /><span style={{color:"#6ee7b7"}}>✓ {order.follow_up_acknowledged_by === "Kaya (duplicate cleared)" ? "Duplicate cleared by Kaya" : `Acknowledged by ${order.follow_up_acknowledged_by || "Kaya"}`} · {formatTime(order.follow_up_acknowledged_at)}</span></>
                         ) : (
-                          <><br /><span style={{color:"#fcd34d"}}>Waiting for Kaya to acknowledge</span>{isKaya && <button type="button" disabled={acknowledgementSaving===`${order.id}:FOLLOW_UP`} onClick={()=>acknowledgeOrder(order,"FOLLOW_UP")} style={{display:"block",marginTop:7,border:0,borderRadius:7,background:"#059669",color:"#fff",padding:"8px 11px",fontWeight:900,cursor:"pointer"}}>{acknowledgementSaving===`${order.id}:FOLLOW_UP`?"Saving…":"Acknowledge & Add Note"}</button>}</>
+                          <><br /><span style={{color:"#fcd34d"}}>Waiting for Kaya to acknowledge</span>{isKaya && <button type="button" disabled={acknowledgementSaving===`${order.id}:FOLLOW_UP`} onClick={()=>acknowledgeOrder(order,"FOLLOW_UP")} style={{display:"block",marginTop:7,border:0,borderRadius:7,background:"#059669",color:"#fff",padding:"8px 11px",fontWeight:900,cursor:"pointer"}}>{acknowledgementSaving===`${order.id}:FOLLOW_UP`?"Saving…":"Acknowledge & Add Note"}</button>}
+                            {isKaya && (order.follow_up_count ?? 0) > 1 && waitingForFollowUpAcknowledgment(order) && (
+                              <button type="button" className="btn" style={{ display:"block", marginTop:7 }} disabled={Boolean(acknowledgementSaving)} onClick={() => acknowledgeOrder(order, "FOLLOW_UP", true)}>
+                                Already followed up · Clear duplicate
+                              </button>
+                            )}
+                          </>
                         )}
                       </div>
                     )}
