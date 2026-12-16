@@ -882,7 +882,7 @@ This does NOT add ${qtyThisDelivery} to the inventory count. Use “Add to Inven
       } : o));
       setFollowUpId(null);
       setFollowUpNote("");
-      alert("Follow-up sent to Kaya.");
+      alert(json.email_accepted === true ? "Follow-up saved. Kaya’s email was accepted for delivery." : "Follow-up saved in Order History, but Kaya’s email could not be confirmed. Ask her to check the order in the app.");
     } catch (error) {
       alert(error instanceof Error ? error.message : "Could not send follow-up");
     } finally {
