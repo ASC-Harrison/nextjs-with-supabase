@@ -69,8 +69,14 @@ type Order = {
 const deliveryStates = ["ORDERED", "BACKORDERED", "AWAITING"];
 const centerDate = new Intl.DateTimeFormat("sv-SE", { timeZone: "America/Chicago", year:"numeric", month:"2-digit", day:"2-digit" });
 function deliveryDay(date: string) { return Date.parse(date.slice(0,10)+"T00:00:00Z")/86400000; }
+function hasOutstandingDelivery(order: Order) {
+  return deliveryStates.includes(order.status) && (order.qty_actual_received ?? 0) < (order.qty_actual_ordered ?? order.qty_requested);
+}
+function waitingForFollowUpAcknowledgment(order: Order) {
+  return hasOutstandingDelivery(order) && Boolean(order.last_follow_up_at && !order.follow_up_acknowledged_at);
+}
 function deliveryDelay(order: Order, today: number) {
-  if (!deliveryStates.includes(order.status) || (order.qty_actual_received ?? 0) >= (order.qty_actual_ordered ?? order.qty_requested)) return 0;
+  if (!hasOutstandingDelivery(order)) return 0;
   if (order.expected_delivery_date) return Math.max(0,today-deliveryDay(order.expected_delivery_date));
   const since = Date.parse(order.confirmed_at || order.created_at);
   return Number.isFinite(since) ? Math.max(0,today-deliveryDay(centerDate.format(since))-6) : 0;
@@ -353,9 +359,18 @@ export default function OrderHistoryPage() {
     return Array.from(set).sort();
   }, [orders]);
 
+  const followUpOrders = useMemo(() => {
+    const waitingSince = (order: Order) => waitingForFollowUpAcknowledgment(order)
+      ? (Date.parse(order.last_follow_up_at!) || 0)
+      : 0;
+    return orders
+      .filter(order => waitingForFollowUpAcknowledgment(order) || deliveryDelay(order, today) > 0)
+      .sort((a, b) => waitingSince(b) - waitingSince(a) || deliveryDelay(b, today) - deliveryDelay(a, today));
+  }, [orders, today]);
+
   const filtered = useMemo(() => {
     const activeStatuses = ["PENDING", "ORDERED", "BACKORDERED", "AWAITING"];
-    let list = orderView === "LATE" ? orders.filter(o=>deliveryDelay(o,today)>0).sort((a,b)=>deliveryDelay(b,today)-deliveryDelay(a,today)) : statusFilter !== "ALL"
+    let list = orderView === "LATE" ? followUpOrders : statusFilter !== "ALL"
       ? orders.filter(o => o.status === statusFilter)
       : orderView === "ALL"
         ? orders
@@ -381,7 +396,7 @@ export default function OrderHistoryPage() {
       );
     }
     return list;
-  }, [orders, orderView, statusFilter, staffFilter, search,today]);
+  }, [orders, orderView, statusFilter, staffFilter, search, followUpOrders]);
 
   const totalOrders = orders.length;
   const totalReceived = orders.filter(o => o.status === "RECEIVED").length;
@@ -1127,14 +1142,14 @@ This does NOT add ${qtyThisDelivery} to the inventory count. Use “Add to Inven
           </div>
 
           <div className="view-tabs">
-            <button type="button" className={`view-tab ${orderView==="LATE"?"issue-active":""}`} onClick={()=>{setOrderView("LATE");setStatusFilter("ALL");}}>Needs Follow-Up ({orders.filter(o=>deliveryDelay(o,today)>0).length})</button>
+            <button type="button" className={`view-tab ${orderView==="LATE"?"issue-active":""}`} onClick={()=>{setOrderView("LATE");setStatusFilter("ALL");}}>Needs Follow-Up ({followUpOrders.length})</button>
             <button type="button" className={`view-tab ${orderView === "ORDERS" && statusFilter === "ALL" ? "active" : ""}`} onClick={()=>{setOrderView("ORDERS");setStatusFilter("ALL");}}>📋 Active ({totalActiveOrders})</button>
             <button type="button" className={`view-tab ${orderView === "NOTES" ? "note-active" : ""}`} onClick={()=>{setOrderView("NOTES");setStatusFilter("ALL");}}>📝 Notes ({totalActiveNotes})</button>
             <button type="button" className={`view-tab ${orderView === "ISSUES" ? "issue-active" : ""}`} onClick={()=>{setOrderView("ISSUES");setStatusFilter("ALL");}}>⚠️ Issues ({totalIssues})</button>
           </div>
 
           {isKaya===false&&!isAndrea&&<button type="button" className={`view-tab ${orderView==="KAYA_UPDATES"?"active":""}`} aria-pressed={orderView==="KAYA_UPDATES"} onClick={()=>setOrderView("KAYA_UPDATES")}>Kaya Updates</button>}
-          {orderView==="LATE" && <p>Past the expected delivery date, or waiting at least 7 calendar days with no delivery date. Completed receipts drop off automatically.</p>}
+          {orderView==="LATE" && <p>Follow-ups waiting for Kaya to acknowledge appear first, even if the order isn’t late. This list also shows orders past their expected delivery date, or waiting at least 7 calendar days with no delivery date. Completed receipts drop off automatically.</p>}
           <div className="controls">
             <input value={search} onChange={e => setSearch(e.target.value)} placeholder="Search item, vendor, staff…" className="inp" />
             <select value={staffFilter} onChange={e => setStaffFilter(e.target.value)} className="inp inp-sel">
