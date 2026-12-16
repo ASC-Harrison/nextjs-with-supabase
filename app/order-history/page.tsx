@@ -224,6 +224,30 @@ function PurchaseDetails({order}: {order:Order}){
  </div>;
 }
 
+type KayaUpdate={id:number;kind:"ISSUE"|"FOLLOW_UP";item_name:string|null;reference_number:string|null;po_number:string|null;request_note:string|null;response_note:string;acknowledged_at:string;acknowledged_by:string};
+function KayaUpdates(){
+ const [updates,setUpdates]=useState<KayaUpdate[]>([]),[error,setError]=useState(""),[loading,setLoading]=useState(true),[reload,setReload]=useState(0),[limit,setLimit]=useState(40);
+ useEffect(()=>{let active=true;setLoading(true);setError("");
+  void supabase.from("order_acknowledgment_notes").select("id,kind,item_name,reference_number,po_number,request_note,response_note,acknowledged_at,acknowledged_by").order("id",{ascending:false}).limit(limit).then(({data,error})=>{
+   if(!active)return;
+   if(error)setError("Could not load Kaya’s updates. Try refreshing.");else setUpdates((data??[]) as KayaUpdate[]);
+   setLoading(false);
+  });
+  return ()=>{active=false;};
+ },[reload,limit]);
+ return <section aria-label="Kaya Updates" style={{marginTop:12}}>
+  <p>Notes Kaya submitted when acknowledging issues and follow-ups. Saved notes stay here after the original request is closed or replaced.</p>
+  <button type="button" className="back-btn" disabled={loading} onClick={()=>setReload(n=>n+1)}>Refresh updates</button>
+  {error?<p role="alert">{error}</p>:loading?<p role="status">Loading Kaya’s updates…</p>:updates.length===0?<p>No acknowledgment notes yet.</p>:updates.map(u=><article key={u.id} className="tl-card" style={{marginTop:10}}>
+   <strong>{u.kind==="ISSUE"?"Issue":"Follow-up"} · {u.item_name||"Order item"}</strong>
+   <p>{u.reference_number?`REF ${u.reference_number} · `:""}{u.po_number?`PO #${u.po_number} · `:""}{u.acknowledged_by} · {new Date(u.acknowledged_at).toLocaleString("en-US",{timeZone:"America/Chicago"})} Central</p>
+   {u.request_note&&<p><strong>Original request:</strong> {u.request_note}</p>}
+   <p style={{whiteSpace:"pre-wrap",overflowWrap:"anywhere"}}><strong>Kaya’s update:</strong> {u.response_note}</p>
+  </article>)}
+  {!loading&&updates.length===limit&&<button type="button" className="back-btn" onClick={()=>setLimit(n=>n+40)}>Show more updates</button>}
+ </section>;
+}
+
 export default function OrderHistoryPage() {
   const router = useRouter();
   const [isKaya, setIsKaya] = useState<boolean | null>(null);
@@ -232,7 +256,7 @@ export default function OrderHistoryPage() {
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState("ALL");
-  const [orderView, setOrderView] = useState<"ALL" | "ORDERS" | "ISSUES" | "NOTES" | "LATE">("ORDERS");
+  const [orderView, setOrderView] = useState<"ALL" | "ORDERS" | "ISSUES" | "NOTES" | "LATE" | "KAYA_UPDATES">("ORDERS");
   const [staffFilter, setStaffFilter] = useState("ALL");
   const [updatingOrderId, setUpdatingOrderId] = useState<string | null>(null);
   const [followUpId, setFollowUpId] = useState<string | null>(null);
@@ -754,6 +778,9 @@ This does NOT add ${qtyThisDelivery} to the inventory count. Use “Add to Inven
   async function acknowledgeOrder(order: Order, kind: "FOLLOW_UP" | "ISSUE") {
     const key=`${order.id}:${kind}`;
     if (acknowledgementSaving) return;
+    const note=window.prompt("What’s going on? Enter an update before acknowledging. Do not include patient information.")?.trim();
+    if(!note)return;
+    if(note.length>1500){alert("Keep the update to 1,500 characters or fewer.");return;}
     setAcknowledgementSaving(key);
     try {
       const { data:{ session } }=await supabase.auth.getSession();
@@ -761,13 +788,13 @@ This does NOT add ${qtyThisDelivery} to the inventory count. Use “Add to Inven
       const response=await fetch("/api/orders/acknowledge", {
         method:"POST",
         headers:{ "Content-Type":"application/json", Authorization:`Bearer ${session.access_token}` },
-        body:JSON.stringify({ order_id:order.id, kind }),
+        body:JSON.stringify({ order_id:order.id, kind, note, request_at:kind==="ISSUE"?order.issue_reported_at:order.last_follow_up_at }),
       });
       const json=await response.json();
       if (!response.ok || !json.ok) throw new Error(json.error || "Could not save acknowledgment");
       ++historyVersion.current;
       setOrders(prev=>prev.map(row=>row.id===order.id ? {...row,...json.order} : row));
-      alert(kind==="ISSUE" ? "Issue acknowledged." : "Follow-up acknowledged.");
+      alert("Acknowledged. Your note was saved to Kaya Updates.");
     } catch (error) {
       alert(error instanceof Error ? error.message : "Could not save acknowledgment");
     } finally {
@@ -1106,6 +1133,7 @@ This does NOT add ${qtyThisDelivery} to the inventory count. Use “Add to Inven
             <button type="button" className={`view-tab ${orderView === "ISSUES" ? "issue-active" : ""}`} onClick={()=>{setOrderView("ISSUES");setStatusFilter("ALL");}}>⚠️ Issues ({totalIssues})</button>
           </div>
 
+          {isKaya===false&&!isAndrea&&<button type="button" className={`view-tab ${orderView==="KAYA_UPDATES"?"active":""}`} aria-pressed={orderView==="KAYA_UPDATES"} onClick={()=>setOrderView("KAYA_UPDATES")}>Kaya Updates</button>}
           {orderView==="LATE" && <p>Past the expected delivery date, or waiting at least 7 calendar days with no delivery date. Completed receipts drop off automatically.</p>}
           <div className="controls">
             <input value={search} onChange={e => setSearch(e.target.value)} placeholder="Search item, vendor, staff…" className="inp" />
@@ -1124,9 +1152,9 @@ This does NOT add ${qtyThisDelivery} to the inventory count. Use “Add to Inven
             </div>
           )}
 
-          <div className="count">Showing {filtered.length} of {totalOrders} orders</div>
+          {orderView!=="KAYA_UPDATES"&&<div className="count">Showing {filtered.length} of {totalOrders} orders</div>}
 
-          {loading ? (
+          {orderView==="KAYA_UPDATES" ? <KayaUpdates/> : loading ? (
             <div className="loading">Loading order history…</div>
           ) : filtered.length === 0 ? (
             <div className="empty">No orders match your filters.</div>
@@ -1219,7 +1247,7 @@ This does NOT add ${qtyThisDelivery} to the inventory count. Use “Add to Inven
                         {order.issue_acknowledged_at ? (
                           <><br /><span style={{color:"#6ee7b7"}}>✓ Acknowledged by {order.issue_acknowledged_by || "Kaya"} · {formatTime(order.issue_acknowledged_at)}</span></>
                         ) : (
-                          <><br /><span style={{color:"#fcd34d"}}>Waiting for Kaya to acknowledge</span>{isKaya && <button type="button" disabled={acknowledgementSaving===`${order.id}:ISSUE`} onClick={()=>acknowledgeOrder(order,"ISSUE")} style={{display:"block",marginTop:7,border:0,borderRadius:7,background:"#059669",color:"#fff",padding:"8px 11px",fontWeight:900,cursor:"pointer"}}>{acknowledgementSaving===`${order.id}:ISSUE`?"Saving…":"✓ I Acknowledge This Issue"}</button>}</>
+                          <><br /><span style={{color:"#fcd34d"}}>Waiting for Kaya to acknowledge</span>{isKaya && <button type="button" disabled={acknowledgementSaving===`${order.id}:ISSUE`} onClick={()=>acknowledgeOrder(order,"ISSUE")} style={{display:"block",marginTop:7,border:0,borderRadius:7,background:"#059669",color:"#fff",padding:"8px 11px",fontWeight:900,cursor:"pointer"}}>{acknowledgementSaving===`${order.id}:ISSUE`?"Saving…":"Acknowledge & Add Note"}</button>}</>
                         )}
                       </div>
                     )}
@@ -1230,7 +1258,7 @@ This does NOT add ${qtyThisDelivery} to the inventory count. Use “Add to Inven
                         {order.follow_up_acknowledged_at ? (
                           <><br /><span style={{color:"#6ee7b7"}}>✓ Acknowledged by {order.follow_up_acknowledged_by || "Kaya"} · {formatTime(order.follow_up_acknowledged_at)}</span></>
                         ) : (
-                          <><br /><span style={{color:"#fcd34d"}}>Waiting for Kaya to acknowledge</span>{isKaya && <button type="button" disabled={acknowledgementSaving===`${order.id}:FOLLOW_UP`} onClick={()=>acknowledgeOrder(order,"FOLLOW_UP")} style={{display:"block",marginTop:7,border:0,borderRadius:7,background:"#059669",color:"#fff",padding:"8px 11px",fontWeight:900,cursor:"pointer"}}>{acknowledgementSaving===`${order.id}:FOLLOW_UP`?"Saving…":"✓ I Acknowledge This Follow-Up"}</button>}</>
+                          <><br /><span style={{color:"#fcd34d"}}>Waiting for Kaya to acknowledge</span>{isKaya && <button type="button" disabled={acknowledgementSaving===`${order.id}:FOLLOW_UP`} onClick={()=>acknowledgeOrder(order,"FOLLOW_UP")} style={{display:"block",marginTop:7,border:0,borderRadius:7,background:"#059669",color:"#fff",padding:"8px 11px",fontWeight:900,cursor:"pointer"}}>{acknowledgementSaving===`${order.id}:FOLLOW_UP`?"Saving…":"Acknowledge & Add Note"}</button>}</>
                         )}
                       </div>
                     )}
