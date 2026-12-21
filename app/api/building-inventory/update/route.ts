@@ -126,6 +126,41 @@ export async function POST(req: Request) {
       const current = Number(mainRow?.on_hand ?? 0);
       const next = Math.max(0, current + Math.trunc(delta));
 
+      // A negative adjustment is a stock-use transaction, not a direct write.
+      // Use the caller's verified session so the same opt-in reorder logic
+      // runs as it does for scanner/use transactions.
+      if (Math.trunc(delta) < 0 && mainRow) {
+        const authorization = req.headers.get("authorization");
+        const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
+        const anonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
+        if (!authorization?.startsWith("Bearer ") || !url || !anonKey) {
+          return NextResponse.json({ ok: false, error: "Sign in again before removing stock." }, { status: 401 });
+        }
+        const caller = createClient(url, anonKey, {
+          global: { headers: { Authorization: authorization } },
+          auth: { persistSession: false, autoRefreshToken: false },
+        });
+        const { error: useError } = await caller.rpc("use_stock", {
+          p_item_id: item_id, p_area_id: MAIN_SUPPLY_ID, p_qty: -Math.trunc(delta),
+        });
+        if (useError) {
+          return NextResponse.json({ ok: false, error: `Stock removal failed: ${useError.message}` });
+        }
+        const [mainAfter, totalAfter] = await Promise.all([
+          supabase.from("storage_inventory").select("on_hand").eq("item_id", item_id).eq("storage_area_id", MAIN_SUPPLY_ID).single(),
+          supabase.from("building_totals").select("building_on_hand").eq("item_id", item_id).single(),
+        ]);
+        if (mainAfter.error || totalAfter.error || !mainAfter.data || !totalAfter.data) {
+          return NextResponse.json({ ok: false, error: "Stock was removed, but the updated total could not be verified. Refresh the inventory before trying again." });
+        }
+        const total = totalAfter.data.building_on_hand;
+        await supabase.from("inventory_history").insert({
+          item_id, item_name: item.name, on_hand: total,
+          changed_by: body.changed_by || "Unknown", change_type: "ADJUST",
+        });
+        return NextResponse.json({ ok: true, on_hand: mainAfter.data.on_hand, total });
+      }
+
       const { error: upsertError } = await supabase
         .from("storage_inventory")
         .upsert(

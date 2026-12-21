@@ -695,6 +695,7 @@ export default function InventoryPage() {
       setTotalsEditOpen(false);
       await loadTotals();
       setTotals((prev)=>prev.map((r)=>r.item_id===row.item_id?{...r,total_on_hand:verifiedTotal}:r));
+      if(delta<0) void syncDraft().catch(()=>{});
       alert(`✅ Saved once and verified: ${row.name} is now ${verifiedTotal} on hand.`);
     }catch(e:any){
       await loadTotals();
@@ -748,7 +749,7 @@ export default function InventoryPage() {
               <TabBtn active={tab==="Transaction"} onClick={()=>{setTab("Transaction");setTabMenuOpen(false);}}>Tx</TabBtn>
               <TabBtn active={tab==="Totals"} onClick={()=>{setTab("Totals");setTabMenuOpen(false);}}>Totals</TabBtn>
               <TabBtn active={tab==="Sutures"} onClick={()=>{setTab("Sutures");setTabMenuOpen(false);void loadTotals(false);}}>Sutures</TabBtn>
-              {!isReadOnly&&<TabBtn active={tab==="Order Drafts"} onClick={()=>{setTab("Order Drafts");setOrderReqDone(false);setTabMenuOpen(false);void loadTotals(false);}}>Order Drafts ({Object.keys(orderReqItems).length})</TabBtn>}
+              {!isReadOnly&&<TabBtn active={tab==="Order Drafts"} onClick={()=>{setTab("Order Drafts");setOrderReqDone(false);setTabMenuOpen(false);void loadTotals(false);void syncDraft().catch(()=>{});}}>Order Drafts ({Object.keys(orderReqItems).length})</TabBtn>}
               <TabBtn active={false} onClick={()=>{setTabMenuOpen(false);router.push("/chat");}}>Chat</TabBtn>
               <TabBtn active={tab==="Audit"} onClick={()=>{setTab("Audit");setTabMenuOpen(false);}}>Audit</TabBtn>
               <TabBtn active={tab==="Settings"} onClick={()=>{setTab("Settings");setTabMenuOpen(false);}}>Settings</TabBtn>
