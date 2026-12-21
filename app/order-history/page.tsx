@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 import { createPortal } from "react-dom";
 import { createClient } from "@supabase/supabase-js";
 import { PENDING_ORDER_REMINDER_NOTE } from "@/lib/pending-order-reminder";
+import { KAYA_UPDATE_TYPES, isKayaUpdateStatus, type KayaUpdateStatus } from "@/lib/kaya-order-update-types";
 
 const supabase = createClient(
   process.env.NEXT_PUBLIC_SUPABASE_URL!,
@@ -51,6 +52,8 @@ type Order = {
   last_follow_up_note?: string | null;
   last_follow_up_by?: string | null;
   last_follow_up_at?: string | null;
+  last_follow_up_reminder_at?: string | null;
+  last_follow_up_reminder_by?: string | null;
   follow_up_count?: number | null;
   issue_note?: string | null;
   issue_reported_by?: string | null;
@@ -235,7 +238,8 @@ function PurchaseDetails({order}: {order:Order}){
 type KayaUpdate = {
   id: number;
   order_id: string | null;
-  kind: "ISSUE" | "FOLLOW_UP";
+  kind: "ISSUE" | "FOLLOW_UP" | "UPDATE";
+  update_status?: KayaUpdateStatus | null;
   item_name: string | null;
   reference_number: string | null;
   po_number: string | null;
@@ -291,6 +295,10 @@ function kayaOrderDetails(order: KayaOrder, update: KayaUpdate) {
   ];
 }
 
+function kayaNoteLabel(update: KayaUpdate) {
+  return update.kind === "UPDATE" ? (isKayaUpdateStatus(update.update_status) ? KAYA_UPDATE_TYPES[update.update_status] : "Order update") : update.kind === "ISSUE" ? "Issue response" : "Follow-up response";
+}
+const KAYA_NOTE_FIELDS = "id,order_id,kind,update_status,item_name,reference_number,po_number,request_note,response_note,acknowledged_at,acknowledged_by";
 function KayaUpdates() {
   const [updates, setUpdates] = useState<KayaUpdate[]>([]);
   const [orderDetails, setOrderDetails] = useState<Map<string, KayaOrder>>(new Map());
@@ -312,7 +320,7 @@ function KayaUpdates() {
     async function load() {
       try {
         const result = await supabase.from("order_acknowledgment_notes")
-          .select("id,order_id,kind,item_name,reference_number,po_number,request_note,response_note,acknowledged_at,acknowledged_by")
+          .select(KAYA_NOTE_FIELDS)
           .order("id", { ascending: false }).limit(limit);
         if (!active) return;
         if (result.error) throw result.error;
@@ -344,13 +352,13 @@ function KayaUpdates() {
   }, [reload, limit]);
 
   return <section aria-label="Kaya Updates" style={{ marginTop: 12 }}>
-    <p>Kaya’s acknowledgment notes stay here after the request is closed. Order details show the latest information recorded in the app.</p>
+    <p>Kaya’s vendor, shipping, backorder and acknowledgment notes stay here after the order is closed.</p>
     <button type="button" className="back-btn" disabled={loading} onClick={() => setReload(n => n + 1)}>Refresh updates</button>
     {detailsError && !loading && <p role="alert">Some order details couldn’t be loaded. Try refreshing.</p>}
-    {error ? <p role="alert">{error}</p> : loading ? <p role="status">Loading Kaya’s updates…</p> : updates.length === 0 ? <p>No acknowledgment notes yet.</p> : updates.map(update => {
+    {error ? <p role="alert">{error}</p> : loading ? <p role="status">Loading Kaya’s updates…</p> : updates.length === 0 ? <p>No Kaya updates yet.</p> : updates.map(update => {
       const order = update.order_id ? orderDetails.get(update.order_id) : undefined;
       return <article key={update.id} className="tl-card" style={{ marginTop: 10 }}>
-        <strong>{update.kind === "ISSUE" ? "Issue" : "Follow-up"} · {update.item_name || "Order item"}</strong>
+        <strong>{kayaNoteLabel(update)} · {update.item_name || "Order item"}</strong>
         <p>{update.reference_number ? `REF ${update.reference_number} · ` : ""}{update.po_number ? `PO #${update.po_number} · ` : ""}{update.acknowledged_by} · {orderDetailTime(update.acknowledged_at)}</p>
         {update.request_note && <p><strong>Original request:</strong> {update.request_note}</p>}
         <p style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}><strong>Kaya’s update:</strong> {update.response_note}</p>
@@ -552,6 +560,14 @@ export default function OrderHistoryPage() {
   const [followUpNote, setFollowUpNote] = useState("");
   const [followUpSending, setFollowUpSending] = useState(false);
   const [pendingReminderSending, setPendingReminderSending] = useState(false);
+  const [followReminderSending, setFollowReminderSending] = useState(false);
+  const [kayaNotes, setKayaNotes] = useState<KayaUpdate[]>([]);
+  const [kayaNotesReload, setKayaNotesReload] = useState(0);
+  const [kayaNotesError, setKayaNotesError] = useState("");
+  const [kayaNoteOrder, setKayaNoteOrder] = useState<string|null>(null);
+  const [kayaNoteType, setKayaNoteType] = useState<KayaUpdateStatus|"">("");
+  const [kayaNoteText, setKayaNoteText] = useState("");
+  const [kayaNoteSaving, setKayaNoteSaving] = useState(false);
   const [orderingOrder, setOrderingOrder] = useState<Order | null>(null);
   const [orderedQty, setOrderedQty] = useState("");
   const [orderedPrice, setOrderedPrice] = useState("");
@@ -581,6 +597,38 @@ export default function OrderHistoryPage() {
   const [pendingPriceInputs, setPendingPriceInputs] = useState<Record<string,string>>({});
   const [pendingPriceSavingId, setPendingPriceSavingId] = useState<string | null>(null);
 
+  const notesByOrder = useMemo(() => {
+    const map = new Map<string,KayaUpdate[]>();
+    for (const note of kayaNotes) if(note.order_id) {
+      const list=map.get(note.order_id)||[];list.push(note);map.set(note.order_id,list);
+    }
+    return map;
+  },[kayaNotes]);
+  useEffect(()=>{
+    if(isKaya===null||isAndrea)return;
+    let active=true;let running=false;
+    const load=async()=>{
+      if(running)return;running=true;
+      try{
+        const notes:KayaUpdate[]=[];
+        let beforeId:number|null=null;
+        for(;;){
+          const base=supabase.from("order_acknowledgment_notes").select(KAYA_NOTE_FIELDS).order("id",{ascending:false}).limit(500);
+          const result=await (beforeId===null?base:base.lt("id",beforeId));
+          if(result.error)throw result.error;
+          const batch=(result.data??[]) as KayaUpdate[];
+          notes.push(...batch);
+          if(!active)return;
+          if(batch.length<500)break;
+          beforeId=batch[batch.length-1].id;
+        }
+        if(active){setKayaNotes(notes);setKayaNotesError("");}
+      }catch{if(active)setKayaNotesError("Could not refresh Kaya’s notes. Try reopening this page.");}
+      finally{running=false;}
+    };
+    void load();const timer=setInterval(load,30000);window.addEventListener("focus",load);
+    return()=>{active=false;clearInterval(timer);window.removeEventListener("focus",load);};
+  },[isKaya,isAndrea,kayaNotesReload]);
   const historyVersion = useRef(0);
   useEffect(() => {
     let refreshTimer: ReturnType<typeof setTimeout> | null = null;
@@ -1093,6 +1141,7 @@ This does NOT add ${qtyThisDelivery} to the inventory count. Use “Add to Inven
         row.id === order.id && (kind === "ISSUE" ? row.issue_reported_at === order.issue_reported_at : row.last_follow_up_at === order.last_follow_up_at)
           ? { ...row, ...json.order } : row
       ));
+      setKayaNotesReload(n=>n+1);
       alert(clearDuplicate ? "Duplicate follow-up cleared. Your earlier update is still in Kaya Updates." : "Acknowledged. Your note was saved to Kaya Updates.");
     } catch (error) {
       alert(error instanceof Error ? error.message : "Could not save acknowledgment");
@@ -1217,6 +1266,34 @@ This does NOT add ${qtyThisDelivery} to the inventory count. Use “Add to Inven
     } finally {
       setPendingReminderSending(false);
     }
+  }
+
+  async function sendFollowUpReminder(list:Order[]){
+    if(followReminderSending||!list.length)return;
+    if(!window.confirm(`Remind Kaya about ${list.length} outstanding follow-up item(s)? This will not replace the earlier notes or acknowledgments.`))return;
+    setFollowReminderSending(true);
+    try{
+      const {data:{session}}=await supabase.auth.getSession();if(!session)throw new Error("Sign in again.");
+      const res=await fetch("/api/orders/follow-up-reminder",{method:"POST",headers:{"Content-Type":"application/json",Authorization:"Bearer "+session.access_token},body:JSON.stringify({order_ids:list.map(o=>o.id)})});
+      const json=await res.json();if(!res.ok||!json.ok)throw new Error(json.error||"Could not send reminder.");
+      const ids=new Set<string>(json.order_ids||[]);
+      setOrders(prev=>prev.map(o=>ids.has(o.id)?{...o,last_follow_up_reminder_at:json.sent_at,last_follow_up_reminder_by:json.sent_by}:o));
+      alert(`Reminder accepted for delivery to Kaya for ${json.count} item(s).`+(json.warning?" "+json.warning:""));
+    }catch(e){alert(e instanceof Error?e.message:"Could not send reminder.");}
+    finally{setFollowReminderSending(false);}
+  }
+  async function saveKayaNote(order:Order){
+    if(kayaNoteSaving||!isKaya||!kayaNoteType||!kayaNoteText.trim())return;
+    setKayaNoteSaving(true);
+    try{
+      const {data:{session}}=await supabase.auth.getSession();if(!session)throw new Error("Sign in again.");
+      const res=await fetch("/api/orders/kaya-update",{method:"POST",headers:{"Content-Type":"application/json",Authorization:"Bearer "+session.access_token},body:JSON.stringify({order_id:order.id,update_status:kayaNoteType,note:kayaNoteText.trim()})});
+      const json=await res.json();if(!res.ok||!json.ok)throw new Error(json.error||"Could not save update.");
+      setKayaNotes(prev=>[json.update,...prev.filter(n=>n.id!==json.update.id)]);
+      setKayaNotesReload(n=>n+1);setKayaNoteOrder(null);setKayaNoteType("");setKayaNoteText("");
+      alert(json.email_accepted?"Update saved. Jeremy’s notification was accepted for delivery.":"Update saved on the order. Jeremy’s email could not be confirmed; he can see it in the app.");
+    }catch(e){alert(e instanceof Error?e.message:"Could not save update.");}
+    finally{setKayaNoteSaving(false);}
   }
 
   function renderReceiptProblemFields() {
@@ -1451,6 +1528,11 @@ This does NOT add ${qtyThisDelivery} to the inventory count. Use “Add to Inven
             </div>
           )}
 
+          {isKaya===false&&!isAndrea&&orderView==="LATE"&&followUpOrders.length>0&&<div className="pending-reminder-panel">
+            <div className="pending-reminder-copy"><strong>{followUpOrders.length} outstanding follow-up item(s)</strong><br/>Send Kaya one reminder containing all actual follow-ups.</div>
+            <button type="button" className="reminder-btn" disabled={followReminderSending} onClick={()=>sendFollowUpReminder(followUpOrders)}>{followReminderSending?"Sending…":"🔔 Remind Kaya — All Follow-Ups"}</button>
+          </div>}
+          {kayaNotesError&&!isAndrea&&<p role="alert" style={{color:"#fcd34d"}}>{kayaNotesError}</p>}
           {orderView!=="KAYA_UPDATES"&&<div className="count">Showing {filtered.length} of {totalOrders} orders</div>}
 
           {orderView==="KAYA_UPDATES" ? <KayaUpdates /> : loading ? (
@@ -1573,6 +1655,24 @@ This does NOT add ${qtyThisDelivery} to the inventory count. Use “Add to Inven
                       </div>
                     )}
 
+                    {order.last_follow_up_reminder_at&&order.last_follow_up_at&&Date.parse(order.last_follow_up_reminder_at)>=Date.parse(order.last_follow_up_at)&&<p style={{fontSize:11,color:"#c4b5fd",marginTop:7}}>🔔 Last reminder: {formatTime(order.last_follow_up_reminder_at)} · {order.last_follow_up_reminder_by||"Staff"}</p>}
+                    {isKaya===false&&!isAndrea&&orderView==="LATE"&&hasSentDeliveryFollowUp(order)&&<button type="button" className="followup-btn" style={{marginTop:10}} disabled={followReminderSending} onClick={()=>sendFollowUpReminder([order])}>{followReminderSending?"Sending…":"🔔 Remind Kaya About This Item"}</button>}
+                    {!isAndrea&&(notesByOrder.get(order.id)?.length??0)>0&&<div style={{marginTop:10,border:"1px solid rgba(52,211,153,.3)",borderRadius:9,padding:10,background:"rgba(16,185,129,.08)",fontSize:12}}>
+                      <strong style={{color:"#a7f3d0"}}>Kaya’s latest update · {kayaNoteLabel(notesByOrder.get(order.id)![0])}</strong>
+                      <div style={{whiteSpace:"pre-wrap",overflowWrap:"anywhere",marginTop:5}}>{notesByOrder.get(order.id)![0].response_note}</div>
+                      <div style={{color:"#94a3b8",marginTop:4}}>{orderDetailTime(notesByOrder.get(order.id)![0].acknowledged_at)}</div>
+                      {(notesByOrder.get(order.id)?.length??0)>1&&<details style={{marginTop:8}}><summary style={{cursor:"pointer",color:"#a7f3d0"}}>Earlier updates ({(notesByOrder.get(order.id)?.length??1)-1})</summary>{notesByOrder.get(order.id)!.slice(1).map(n=><div key={n.id} style={{borderTop:"1px solid #334155",marginTop:8,paddingTop:8,whiteSpace:"pre-wrap",overflowWrap:"anywhere"}}><strong>{kayaNoteLabel(n)}</strong> · {orderDetailTime(n.acknowledged_at)}<div>{n.response_note}</div></div>)}</details>}
+                    </div>}
+                    {isKaya&&["PENDING","ORDERED","BACKORDERED","AWAITING","ISSUE"].includes(order.status)&&<div style={{marginTop:10}}>
+                      {kayaNoteOrder!==order.id?<button type="button" className="followup-btn" disabled={kayaNoteSaving} onClick={()=>{setKayaNoteOrder(order.id);setKayaNoteType("");setKayaNoteText("");}}>📝 Add Vendor / Shipping Update</button>:
+                      <div style={{border:"1px solid rgba(52,211,153,.3)",borderRadius:9,padding:12,background:"rgba(16,185,129,.08)"}}>
+                        <label style={{display:"block",fontSize:12,color:"#a7f3d0",fontWeight:800,marginBottom:6}}>Vendor / backorder status (required)</label>
+                        <select className="inp inp-sel" style={{width:"100%",marginBottom:8}} value={kayaNoteType} disabled={kayaNoteSaving} onChange={e=>setKayaNoteType(isKayaUpdateStatus(e.target.value)?e.target.value:"")}><option value="">Choose update type</option>{Object.entries(KAYA_UPDATE_TYPES).map(([key,label])=><option key={key} value={key}>{label}</option>)}</select>
+                        <label style={{display:"block",fontSize:12,color:"#a7f3d0",fontWeight:800,marginBottom:6}}>Note for Jeremy (required)</label>
+                        <textarea value={kayaNoteText} onChange={e=>setKayaNoteText(e.target.value)} maxLength={1500} rows={3} disabled={kayaNoteSaving} placeholder="Example: Vendor is shipping 7 boxes; 3 remain backordered until Friday. Include quantities and dates if known. No patient information." style={{width:"100%",padding:9,borderRadius:8,background:"#111827",color:"#f0f6ff",border:"1px solid #334155",marginBottom:8}}/>
+                        <div style={{display:"flex",gap:8}}><button type="button" className="ordered-btn" style={{flex:1}} disabled={kayaNoteSaving||!kayaNoteType||!kayaNoteText.trim()} onClick={()=>saveKayaNote(order)}>{kayaNoteSaving?"Saving…":"Save Update & Notify Jeremy"}</button><button type="button" className="back-btn" style={{margin:0}} disabled={kayaNoteSaving} onClick={()=>setKayaNoteOrder(null)}>Cancel</button></div>
+                      </div>}
+                    </div>}
                     <div className="timeline-steps">
                       <div className={"step done"}>
                         ✓ Requested {formatDate(order.created_at)}

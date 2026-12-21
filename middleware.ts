@@ -215,7 +215,7 @@ export async function middleware(request: NextRequest) {
     const allowed =
       (pathname === "/api/restock-request" &&
         (request.method === "GET" || request.method === "POST")) ||
-      (pathname === "/api/orders/mark-ordered" && request.method === "POST") ||
+      (["/api/orders/mark-ordered","/api/orders/kaya-update","/api/orders/acknowledge"].includes(pathname) && request.method === "POST") ||
       (pathname === "/api/orders/issue-photos" && request.method === "GET") ||
       (pathname === "/api/push-subscribe" && request.method === "POST") ||
       (pathname === "/api/message-kaya" &&
