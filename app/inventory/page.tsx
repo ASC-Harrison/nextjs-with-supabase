@@ -24,7 +24,7 @@ const SUPPLY_SOURCE_OPTIONS = [{ value:"VENDOR", label:"Outside Vendor" },{ valu
 const LS = { PIN:"asc_pin_v1", AREA:"asc_area_id_v1", STAFF:"asc_staff_name_v1", AUDIT:"asc_audit_events_v1", LAST_TX:"asc_last_tx_v1" };
 const SS = { UNLOCKED:"asc_edit_unlocked_session_v1" };
 const MAIN_SUPPLY_ID = "a09eb27b-e4a1-449a-8d2e-c45b24d6514f";
-const isPackCart=(name:string)=>["packs cart 1","packs cart 2"].includes(name.trim().toLowerCase());
+const isPackCart=(name:string)=>["packs cart 1","packs cart 2","reserve packs cart"].includes(name.trim().toLowerCase());
 
 function nowIso(): string { return new Date().toISOString(); }
 function uid(): string { return `${Date.now()}_${Math.random().toString(16).slice(2)}`; }
