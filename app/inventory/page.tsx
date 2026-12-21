@@ -443,8 +443,12 @@ export default function InventoryPage() {
   const [areaEditRow,setAreaEditRow]=useState<AreaInvRow|null>(null);
   const [areaEditOnHand,setAreaEditOnHand]=useState<string>("");
   const [areaEditPar,setAreaEditPar]=useState<string>("");
-  const [areaEditLow,setAreaEditLow]=useState<string>("");
-  const [pendingAreaRowSave,setPendingAreaRowSave]=useState<null|{storage_area_id:string;item_id:string;on_hand:number|null;par_level:number|null;low_level:number|null;}>(null);
+  const [areaShowUnconfigured,setAreaShowUnconfigured]=useState(false);
+  const [areaEditSaving,setAreaEditSaving]=useState(false);
+  const areaEditSaveLock=useRef(false);
+  const [areaEditError,setAreaEditError]=useState("");
+  const [areaEditNotice,setAreaEditNotice]=useState("");
+  const [pendingAreaRowSave,setPendingAreaRowSave]=useState<null|{storage_area_id:string;item_id:string;on_hand:number|null;par_level:number|null;low_level:number|null;expected_on_hand:number|null;expected_par_level:number|null;}>(null);
   const [lastTx,setLastTx]=useState<LastTx|null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [totalsSavingItemId,setTotalsSavingItemId]=useState<string|null>(null);
@@ -477,7 +481,7 @@ export default function InventoryPage() {
   const scanCooldownRef=useRef<number>(0);
 
   const filteredTotals=useMemo(()=>{const q=totalsSearch.trim().toLowerCase();let list=totals.filter((r)=>totalsShowInactive?!r.is_active:!!r.is_active);if(q)list=list.filter((r)=>(r.name||"").toLowerCase().includes(q)||(r.vendor||"").toLowerCase().includes(q)||(r.category||"").toLowerCase().includes(q)||(r.reference_number||"").toLowerCase().includes(q)||(r.item_number||"").toLowerCase().includes(q)||(r.order_status||"").toLowerCase().includes(q));if(totalsLowOnly)list=list.filter((r)=>{const oh=r.total_on_hand??0;const low=r.low_level??0;const par=r.par_level??0;return par>0&&oh<=low;});return list;},[totals,totalsSearch,totalsLowOnly,totalsShowInactive]);
-  const filteredAreaInv=useMemo(()=>{const q=areaInvSearch.trim().toLowerCase();let list=areaInv;if(q)list=list.filter((r)=>(r.item_name||"").toLowerCase().includes(q)||(r.vendor||"").toLowerCase().includes(q)||(r.category||"").toLowerCase().includes(q)||(r.reference_number||"").toLowerCase().includes(q)||(r.order_status||"").toLowerCase().includes(q));if(areaParOnly)list=list.filter((r)=>(r.par_level??0)>0);if(areaLowOnly)list=list.filter((r)=>{const oh=r.on_hand??0;const low=r.low_level??0;const par=r.par_level??0;return par>0&&oh<=low;});return list;},[areaInv,areaInvSearch,areaParOnly,areaLowOnly]);
+  const filteredAreaInv=useMemo(()=>{const q=areaInvSearch.trim().toLowerCase();let list=areaInv.filter(r=>r.storage_area_id===areaId);if(q)list=list.filter((r)=>(r.item_name||"").toLowerCase().includes(q)||(r.vendor||"").toLowerCase().includes(q)||(r.category||"").toLowerCase().includes(q)||(r.reference_number||"").toLowerCase().includes(q)||(r.order_status||"").toLowerCase().includes(q));if(areaParOnly)list=list.filter((r)=>(r.par_level??0)>0);if(areaLowOnly)list=list.filter((r)=>{const oh=r.on_hand??0;const low=r.low_level??0;const par=r.par_level??0;return par>0&&oh<=low;});return list;},[areaInv,areaInvSearch,areaParOnly,areaLowOnly,areaId]);
 
   // Check session on load
   useEffect(()=>{
@@ -620,11 +624,12 @@ export default function InventoryPage() {
   },[]);// eslint-disable-line
 
 
-  async function loadAreaInventory(){if(!areaId)return;setAreaInvLoading(true);setAreaInvError("");try{const base=supabase.from("storage_inventory_area_view").select("storage_area_id,storage_area_name,item_id,item_name,on_hand,par_level,low_level,unit,vendor,category,reference_number,notes,order_status,backordered").eq("storage_area_id",areaId);const{data,error}=await (isPackCart(selectedAreaName)?base:base.or("par_level.gt.0,on_hand.gt.0")).order("item_name",{ascending:true});if(error)throw error;setAreaInv((data as AreaInvRow[])??[]);pushAudit({action:"AREA_LIST_LOAD",details:`Area=${selectedAreaName} Rows=${(data as any[])?.length??0}`});}catch(e:any){setAreaInv([]);setAreaInvError(e?.message??"Failed to load area list");}finally{setAreaInvLoading(false);}}
+  async function loadAreaInventory(){if(!areaId)return;setAreaInvLoading(true);setAreaInvError("");try{const base=supabase.from("storage_inventory_area_view").select("storage_area_id,storage_area_name,item_id,item_name,on_hand,par_level,low_level,unit,vendor,category,reference_number,notes,order_status,backordered").eq("storage_area_id",areaId);const{data,error}=await (isPackCart(selectedAreaName)||areaShowUnconfigured?base:base.or("par_level.gt.0,on_hand.gt.0")).order("item_name",{ascending:true});if(error)throw error;setAreaInv((data as AreaInvRow[])??[]);pushAudit({action:"AREA_LIST_LOAD",details:`Area=${selectedAreaName} Rows=${(data as any[])?.length??0}`});}catch(e:any){setAreaInv([]);setAreaInvError(e?.message??"Failed to load area list");}finally{setAreaInvLoading(false);}}
 
   useEffect(()=>{if(!scannerOpen)stopScanner();},[scannerOpen]);// eslint-disable-line
   useEffect(()=>{if(tab!=="Transaction"){stopScanner();setScannerOpen(false);}return()=>stopScanner();},[tab]);// eslint-disable-line
-  useEffect(()=>{if(tab!=="Transaction"||!areaListOpen||!areaId)return;loadAreaInventory();},[tab,areaListOpen,areaId]);// eslint-disable-line
+  useEffect(()=>{if(tab!=="Transaction"||!areaListOpen||!areaId)return;loadAreaInventory();},[tab,areaListOpen,areaId,areaShowUnconfigured]);// eslint-disable-line
+  useEffect(()=>{setAreaEditOpen(false);setAreaEditRow(null);setAreaEditError("");setAreaEditNotice("");},[areaId,areaListOpen,tab]);
 
   async function startScanner(){if(!staffName.trim()){setStatus("No staff name — please log in again.");return;}setScannerOpen(true);pushAudit({action:"SCANNER_OPEN",details:`Area=${selectedAreaName}`});setStatus("Starting camera…");await new Promise((r)=>setTimeout(r,80));if(!videoRef.current){setStatus("Camera view not ready.");return;}stopScanner();try{const mod=await import("@zxing/browser");const Reader=mod.BrowserMultiFormatReader;const reader=new Reader();readerRef.current=reader;setStatus("Scanning…");pushAudit({action:"SCAN",details:`Area=${selectedAreaName}`});const constraints:MediaStreamConstraints={video:{facingMode:{ideal:"environment"},width:{ideal:1920},height:{ideal:1080}},audio:false};const stream=await navigator.mediaDevices.getUserMedia(constraints);const v:any=videoRef.current;v.srcObject=stream;await v.play();const decodeFromVideoElement=(reader as any).decodeFromVideoElement?.bind(reader);let scanFired=false;const handleText=async(text:string)=>{if(!text)return;if(scanFired)return;const now=Date.now();if(now<scanCooldownRef.current)return;scanCooldownRef.current=now+2000;scanFired=true;const cleaned=text.trim().replace(/[\r\n\t]/g,"");if(!cleaned)return;stopScannerCamera();setScannerOpen(false);setQuery(cleaned);setLookupMode("BARCODE");await lookup(cleaned);};if(decodeFromVideoElement){await decodeFromVideoElement(videoRef.current,async(result:any)=>{if(!result)return;await handleText(result.getText?.()??"");});}else{await reader.decodeFromVideoDevice(undefined,videoRef.current,async(result)=>{if(!result)return;await handleText(result.getText?.()??"");});}}catch{setScannerOpen(false);setStatus("Camera blocked.");alert("Camera blocked.\n\nOn iPhone:\nSettings → Safari → Camera → Allow\nThen refresh and try again.");}}
   function stopScannerCamera(){try{(readerRef.current as any)?.reset?.();}catch{}readerRef.current=null;try{const v=videoRef.current as any;const stream=v?.srcObject as MediaStream|null;if(stream){stream.getTracks().forEach((t)=>t.stop());v.srcObject=null;}}catch{}}
@@ -775,9 +780,35 @@ export default function InventoryPage() {
     }
   }
 
-  function openAreaRowEditor(row:AreaInvRow){setAreaEditRow(row);setAreaEditOnHand(String(row.on_hand??0));setAreaEditPar(String(row.par_level??0));setAreaEditLow(String(row.low_level??0));setAreaEditOpen(true);pushAudit({action:"AREA_ROW_EDIT_OPEN",details:`Area=${row.storage_area_name} Item=${row.item_name}`});}
-  function buildAreaSavePayload(row:AreaInvRow){const onHand=parseIntSafe(areaEditOnHand);const par=parseIntSafe(areaEditPar);const low=parseIntSafe(areaEditLow);if(onHand===null||onHand<0)throw new Error("On-hand must be 0 or more.");if(par===null||par<0)throw new Error("Par must be 0 or more.");if(low===null||low<0)throw new Error("Low must be 0 or more.");return{storage_area_id:row.storage_area_id,item_id:row.item_id,on_hand:onHand,par_level:par,low_level:low};}
-  async function saveAreaRow(payload:{storage_area_id:string;item_id:string;on_hand:number|null;par_level:number|null;low_level:number|null},pinAlreadyPassed=false){if(locked&&!pinAlreadyPassed){setPendingAreaRowSave(payload);openPin("areaRowEdit");return;}const res=await fetch("/api/storage-inventory/update",{method:"POST",headers:{"Content-Type":"application/json"},cache:"no-store",body:JSON.stringify(payload)});const json=await res.json();if(!json.ok){alert(`Save failed: ${json.error}`);return;}pushAudit({action:"AREA_ROW_EDIT_SAVE",details:`Area=${selectedAreaName} ItemID=${payload.item_id} on_hand=${payload.on_hand} par=${payload.par_level} low=${payload.low_level}`});setAreaEditOpen(false);await loadAreaInventory();}
+  function openAreaRowEditor(row:AreaInvRow){
+    if(isReadOnly||areaEditSaveLock.current||areaAdjustLock.current||row.storage_area_id!==areaId)return;
+    setAreaEditRow(row);setAreaEditOnHand(String(row.on_hand??0));setAreaEditPar(String(row.par_level??0));
+    setAreaEditError("");setAreaEditNotice("");setAreaEditOpen(true);
+    pushAudit({action:"AREA_ROW_EDIT_OPEN",details:`Area=${row.storage_area_name} Item=${row.item_name}`});
+  }
+  function buildAreaSavePayload(row:AreaInvRow){
+    const onHand=parseIntSafe(areaEditOnHand);const par=parseIntSafe(areaEditPar);
+    if(onHand===null||!Number.isSafeInteger(onHand)||onHand<0||onHand>2147483647)throw new Error("Enter a valid nonnegative whole number for on hand.");
+    if(par===null||!Number.isSafeInteger(par)||par<0||par>2147483647)throw new Error("Enter a valid nonnegative whole number for PAR.");
+    return{storage_area_id:row.storage_area_id,item_id:row.item_id,on_hand:onHand,par_level:par,low_level:Math.max(0,par-1),expected_on_hand:row.on_hand??null,expected_par_level:row.par_level??null};
+  }
+  async function saveAreaRow(payload:{storage_area_id:string;item_id:string;on_hand:number|null;par_level:number|null;low_level:number|null;expected_on_hand:number|null;expected_par_level:number|null},pinAlreadyPassed=false){
+    if(isReadOnly||areaEditSaveLock.current||areaAdjustLock.current)return;
+    if(locked&&!pinAlreadyPassed){setPendingAreaRowSave(payload);openPin("areaRowEdit");return;}
+    areaEditSaveLock.current=true;setAreaEditSaving(true);setAreaEditError("");setAreaEditNotice("");
+    try{
+      const res=await fetch("/api/storage-inventory/update",{method:"POST",headers:{"Content-Type":"application/json"},cache:"no-store",body:JSON.stringify(payload)});
+      const json=await res.json();
+      if(!res.ok||!json.ok)throw new Error(json.error||"Unable to save area counts.");
+      const saved=json.row;
+      if(!saved||saved.on_hand!==payload.on_hand||saved.par_level!==payload.par_level)throw new Error("The database did not confirm the requested values. Refresh before trying again.");
+      setAreaInv(prev=>prev.map(r=>r.storage_area_id===payload.storage_area_id&&r.item_id===payload.item_id?{...r,on_hand:saved.on_hand,par_level:saved.par_level,low_level:saved.low_level}:r));
+      pushAudit({action:"AREA_ROW_EDIT_SAVE",details:`AreaID=${payload.storage_area_id} ItemID=${payload.item_id} on_hand=${saved.on_hand} par=${saved.par_level} low=${saved.low_level}`});
+      setAreaEditOpen(false);setAreaEditNotice(`Saved ${areaEditRow?.item_name??"item"}: On hand ${saved.on_hand} · PAR ${saved.par_level} in ${areaEditRow?.storage_area_name??"selected area"}.`);
+      await loadAreaInventory();
+    }catch(e:any){setAreaEditError(e?.message??"Unable to save. Refresh and try again.");}
+    finally{areaEditSaveLock.current=false;setAreaEditSaving(false);}
+  }
 
   const staffMissing=!staffName.trim();
   const sc=statusClass(status);
@@ -892,22 +923,25 @@ export default function InventoryPage() {
                     <div className="area-title">{selectedAreaName}</div>
                     <div className="area-count">{areaInvLoading?"Loading…":`${filteredAreaInv.length} / ${areaInv.length}`}</div>
                   </div>
-                  <div style={{fontSize:11,color:"var(--text4)",marginBottom:10,lineHeight:1.5}}>Tip: If you see "0 shown" but total is not 0, a filter is hiding rows.</div>
+                  <div style={{fontSize:13,color:"var(--text2)",marginBottom:10,lineHeight:1.5}}>Edit the on-hand count and PAR directly on each item. Changes apply to {selectedAreaName} only.</div>
                   <div className="tog-wrap-3">
                     <button onClick={()=>setAreaParOnly((v)=>!v)} className={`tog ${areaParOnly?"on":"off"}`}>PAR: {areaParOnly?"ONLY":"ALL"}</button>
                     <button onClick={()=>setAreaLowOnly((v)=>!v)} className={`tog ${areaLowOnly?"on-red":"off"}`}>LOW: {areaLowOnly?"ONLY":"ALL"}</button>
                     <button onClick={()=>loadAreaInventory()} className="tog off">Refresh</button>
                   </div>
                   <input value={areaInvSearch} onChange={(e)=>setAreaInvSearch(e.target.value)} placeholder="Search item, vendor, category, status…" className="inp mt3" />
+                  {!isPackCart(selectedAreaName)&&<label className="chk-row mt3"><input type="checkbox" checked={areaShowUnconfigured} onChange={e=>{setAreaShowUnconfigured(e.target.checked);if(e.target.checked){setAreaParOnly(false);setAreaLowOnly(false);}}}/><span>Show items with zero stock and no PAR</span></label>}
+                  {areaEditNotice&&<div role="status" style={{color:"#86efac",fontSize:13,marginTop:10}}>{areaEditNotice}</div>}
                   {areaInvError && <div style={{color:"#fca5a5",fontSize:12,marginTop:8,wordBreak:"break-word"}}>{areaInvError}</div>}
                   <div className="sp mt3 dashboard-grid inventory-grid">
                     {filteredAreaInv.slice(0,200).map((r)=>{
                       const oh=r.on_hand??0;const par=r.par_level??0;const low=r.low_level??0;const isLow=par>0&&oh<=low;
                       const rowKey=r.storage_area_id+":"+r.item_id;const pending=areaPendingDelta[rowKey]??0;
-                      const adjustmentBlocked=!!areaAdjusting||locked||staffMissing;
+                      const editing=areaEditOpen&&areaEditRow?.storage_area_id===r.storage_area_id&&areaEditRow?.item_id===r.item_id;
+                      const adjustmentBlocked=!!areaAdjusting||areaEditSaving||editing||locked||staffMissing;
                       return (
                         <div key={`${r.storage_area_id}-${r.item_id}`} className={`item-card ${isLow?"low":"ok"}`} style={{cursor:"default"}}>
-                          <button type="button" onClick={()=>openAreaRowEditor(r)} disabled={!!areaAdjusting||pending!==0} className="area-edit-details" style={{display:"block",width:"100%",border:0,padding:0,background:"transparent",color:"inherit",textAlign:"left",font:"inherit",cursor:"pointer"}}>
+
                           <div className="fxb">
                             <div style={{minWidth:0,flex:1}}>
                               <div className="i-name">{r.item_name}</div>
@@ -923,9 +957,31 @@ export default function InventoryPage() {
                             {[["Par",par],["Low",low],["Unit",r.unit??"—"]].map(([l,v])=>(<div key={String(l)} className="stat-pill"><div className="stat-lbl">{l}</div><div className="stat-val">{v}</div></div>))}
                           </div>
                           {r.notes && <div className="notes-txt">Notes: {r.notes}</div>}
-                          <div className="edit-hint">Tap item to edit counts or PAR.</div>
-                          </button>
-                          {!isReadOnly&&<div style={{marginTop:12}}>
+
+                          {!isReadOnly&&!editing&&<button type="button" className="btn btn-ac btn-full mt3" style={{minHeight:44,fontWeight:800}} disabled={!!areaAdjusting||areaEditSaving||pending!==0} onClick={()=>openAreaRowEditor(r)}>✎ Edit On Hand / PAR</button>}
+                          {editing&&areaEditRow&&!isReadOnly&&<div className="c-panel mt3">
+                            <div className="s-title">Edit counts · {r.storage_area_name}</div>
+                            <div className="g2 mt3">
+                              <label className="field"><span className="f-lbl">Actual on hand</span><input aria-label="Actual on hand" value={areaEditOnHand} onChange={e=>setAreaEditOnHand(e.target.value)} inputMode="numeric" className="inp" style={{textAlign:"center",fontSize:18}} disabled={areaEditSaving}/></label>
+                              <label className="field"><span className="f-lbl">Area PAR level</span><input aria-label="Area PAR level" value={areaEditPar} onChange={e=>setAreaEditPar(e.target.value)} inputMode="numeric" className="inp" style={{textAlign:"center",fontSize:18}} disabled={areaEditSaving}/></label>
+                            </div>
+                            <div className="s-desc">Enter exact amounts in {r.unit??"inventory units"}. Other areas stay unchanged. Area LOW follows the existing PAR rule.</div>
+                            {areaEditError&&<div role="alert" style={{color:"#fca5a5",fontSize:13,marginTop:8}}>{areaEditError}</div>}
+                            <div style={{display:"flex",gap:8,marginTop:12}}>
+                              <button type="button" className="btn btn-ac" style={{flex:1,minHeight:44}} disabled={areaEditSaving||!!areaAdjusting} onClick={()=>{try{void saveAreaRow(buildAreaSavePayload(areaEditRow));}catch(e:any){setAreaEditError(e?.message??"Invalid values");}}}>{areaEditSaving?"Saving…":"Save Area Counts"}</button>
+                              <button type="button" className="btn btn-gh" disabled={areaEditSaving} onClick={()=>{setAreaEditOpen(false);setAreaEditError("");}}>Cancel</button>
+                            </div>
+                            <details style={{marginTop:14}}><summary style={{cursor:"pointer",fontSize:13}}>Item order status</summary>
+                      <div className="c-panel mb3">
+                        <div className="s-title">Item status</div>
+                        <div className="field"><label className="f-lbl">Order status</label><select value={areaEditRow.order_status||"IN STOCK"} onChange={(e)=>setAreaEditRow({...areaEditRow,order_status:e.target.value})} className="inp inp-sel">{ITEM_STATUS_OPTIONS.map((opt)=><option key={opt} value={opt}>{opt}</option>)}</select></div>
+                        <label className="chk-row"><input type="checkbox" checked={!!areaEditRow.backordered} onChange={(e)=>setAreaEditRow({...areaEditRow,backordered:e.target.checked})} /><span>Backordered</span></label>
+                        <button onClick={async()=>{await saveItemStatus(areaEditRow.item_id,areaEditRow.order_status||"IN STOCK",!!areaEditRow.backordered,areaEditRow.item_name);await loadAreaInventory();}} disabled={itemStatusSaving} className="btn btn-ac btn-full mt3" style={{fontSize:13}}>{itemStatusSaving?"Saving…":"Save Item Status"}</button>
+                      </div>
+
+                            </details>
+                          </div>}
+                          {!isReadOnly&&!editing&&<div style={{marginTop:12}}>
                             <div style={{display:"flex",alignItems:"center",gap:8}}>
                               <button type="button" className="btn btn-gh" style={{flex:1,minHeight:44,fontWeight:800}} aria-label={`Select one more to use from ${r.storage_area_name}: ${r.item_name}`} disabled={adjustmentBlocked||oh+pending<=0} onClick={()=>changeAreaPending(r,-1)}>− Use 1</button>
                               <button type="button" className="btn btn-gh" style={{flex:1,minHeight:44,fontWeight:800}} aria-label={`Select one more to add to ${r.storage_area_name}: ${r.item_name}`} disabled={adjustmentBlocked||pending>=999999} onClick={()=>changeAreaPending(r,1)}>+ Add 1</button>
@@ -948,27 +1004,8 @@ export default function InventoryPage() {
                     })}
                     {filteredAreaInv.length===0&&!areaInvLoading&&<div style={{textAlign:"center",padding:"28px 0",color:"var(--text4)",fontSize:13}}>{isPackCart(selectedAreaName)&&areaInv.length===0?"No assigned packs yet. Use Restock / Transfer to move stock into this cart.":"No items found"}</div>}
                   </div>
-                  <div style={{marginTop:14,fontSize:11,color:"var(--text4)"}}>Tap Use 1 or Add 1 repeatedly, then Save once. Nothing is changed until you save. To move stock between locations, use Restock / Transfer. Showing up to 200 rows.</div>
-                  {areaEditOpen && areaEditRow && (
-                    <AscModal title="Edit area item" okText="Save" onCancel={()=>setAreaEditOpen(false)} onOk={async()=>{try{const payload=buildAreaSavePayload(areaEditRow);await saveAreaRow(payload);}catch(e:any){alert(e?.message??"Invalid values");}}}>
-                      <div style={{marginBottom:14}}>
-                        <div style={{fontSize:15,fontWeight:800,color:"var(--text)",wordBreak:"break-word"}}>{areaEditRow.item_name}</div>
-                        <div style={{fontSize:12,color:"var(--text2)",marginTop:3}}>{areaEditRow.storage_area_name}{areaEditRow.reference_number?` · ${areaEditRow.reference_number}`:""}</div>
-                      </div>
-                      <div className="c-panel mb3">
-                        <div className="s-title">Item status</div>
-                        <div className="field"><label className="f-lbl">Order status</label><select value={areaEditRow.order_status||"IN STOCK"} onChange={(e)=>setAreaEditRow({...areaEditRow,order_status:e.target.value})} className="inp inp-sel">{ITEM_STATUS_OPTIONS.map((opt)=><option key={opt} value={opt}>{opt}</option>)}</select></div>
-                        <label className="chk-row"><input type="checkbox" checked={!!areaEditRow.backordered} onChange={(e)=>setAreaEditRow({...areaEditRow,backordered:e.target.checked})} /><span>Backordered</span></label>
-                        <button onClick={async()=>{await saveItemStatus(areaEditRow.item_id,areaEditRow.order_status||"IN STOCK",!!areaEditRow.backordered,areaEditRow.item_name);await loadAreaInventory();}} disabled={itemStatusSaving} className="btn btn-ac btn-full mt3" style={{fontSize:13}}>{itemStatusSaving?"Saving…":"Save Item Status"}</button>
-                      </div>
-                      <div className="g3">
-                        <div className="field"><label className="f-lbl">On hand</label><input value={areaEditOnHand} onChange={(e)=>setAreaEditOnHand(e.target.value.replace(/[^\d]/g,""))} inputMode="numeric" className="inp" style={{textAlign:"center"}} /></div>
-                        <div className="field"><label className="f-lbl">PAR</label><input value={areaEditPar} onChange={(e)=>setAreaEditPar(e.target.value.replace(/[^\d]/g,""))} inputMode="numeric" className="inp" style={{textAlign:"center"}} /></div>
-                        <div className="field"><label className="f-lbl">LOW</label><input value={areaEditLow} onChange={(e)=>setAreaEditLow(e.target.value.replace(/[^\d]/g,""))} inputMode="numeric" className="inp" style={{textAlign:"center"}} /></div>
-                      </div>
-                      <div style={{fontSize:10,color:"var(--text4)",marginTop:8}}>Saves counts to <strong style={{color:"var(--text2)"}}>storage_inventory</strong> and status to <strong style={{color:"var(--text2)"}}>items</strong>.</div>
-                    </AscModal>
-                  )}
+                  <div style={{marginTop:14,fontSize:11,color:"var(--text4)"}}>Use Edit On Hand / PAR for exact corrections, or tap Use 1 / Add 1 repeatedly and save once. To move stock between locations, use Restock / Transfer. Showing up to 200 rows.</div>
+
                 </div>
               ):(
                 <>
