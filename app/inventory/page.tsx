@@ -358,6 +358,34 @@ function ScanReorderSwitch({ itemId, unit, isActive }: { itemId: string; unit: s
   </div>;
 }
 
+
+function AutoSubmitSettings(){
+  type Info={enabled:boolean;lastBatch:null|{state:string;reason:string;count:number;createdAt:string;sentAt:string|null;error:string|null}};
+  const [info,setInfo]=useState<Info|null>(null);
+  const [busy,setBusy]=useState(false);
+  const [error,setError]=useState("");
+  async function call(enabled?:boolean):Promise<Info>{
+    const {data:{session}}=await supabase.auth.getSession();
+    if(!session)throw new Error("Sign in again.");
+    const res=await fetch("/api/admin/auto-submit-orders",{method:enabled===undefined?"GET":"POST",headers:{Authorization:"Bearer "+session.access_token,"Content-Type":"application/json"},cache:"no-store",...(enabled===undefined?{}:{body:JSON.stringify({enabled})})});
+    const result=await res.json();if(!result.ok||!res.ok)throw new Error(result.error||"Could not load automatic ordering.");
+    return result.settings;
+  }
+  useEffect(()=>{
+    let active=true;
+    const refresh=()=>void call().then(data=>{if(active){setInfo(data);setError("");}}).catch(e=>{if(active)setError(e.message||"Unable to load automatic ordering.");});
+    refresh();const timer=setInterval(refresh,15000);return()=>{active=false;clearInterval(timer);};
+  },[]);
+  return <div className="c-panel mt3 mb3">
+    <div className="s-title">Auto-submit Order List</div>
+    <label className="chk-row"><input type="checkbox" role="switch" checked={info?.enabled??false} disabled={busy||!info} onChange={async e=>{const enabled=e.target.checked;setBusy(true);setError("");try{setInfo(await call(enabled));}catch(err:any){setError(err?.message||"Could not save");}finally{setBusy(false);}}}/><span>{busy?"Saving…":info?.enabled?"ON — send automatically":info?"OFF — manual submission":"Loading…"}</span></label>
+    <div className="s-desc">When ON, 5 ready items, an out-of-stock item, or a note beginning URGENT: will trigger a combined request. Remaining ready items are sent after 4 PM Central on weekdays. The server checks each minute and waits briefly for edits to settle. Kaya places the actual orders; you receive a copy.</div>
+    <div className="s-desc" style={{marginTop:6}}>Items with open orders, invalid quantities, or conflicting draft edits stay in your draft for review.</div>
+    {info?.lastBatch&&<div role="status" style={{fontSize:12,marginTop:10,color:info.lastBatch.state==="sent"?"#86efac":info.lastBatch.state==="failed"?"#fca5a5":"#fcd34d"}}>Last automatic batch: {info.lastBatch.count} item(s) · {info.lastBatch.reason} · {info.lastBatch.state==="sent"?"Email submitted":info.lastBatch.state==="failed"?"Email failed; requests remain pending":"Requests saved; email pending"}{info.lastBatch.sentAt?" · "+new Date(info.lastBatch.sentAt).toLocaleString():""}{info.lastBatch.error?" · "+info.lastBatch.error:""}</div>}
+    {error&&<div role="alert" style={{color:"#fca5a5",fontSize:12,marginTop:8}}>{error}</div>}
+  </div>;
+}
+
 export default function InventoryPage() {
   const router = useRouter();
   useSessionTimeout();
@@ -1268,6 +1296,7 @@ export default function InventoryPage() {
                 <div style={{fontSize:12,color:"var(--text2)"}}>Set/Change password (min 4 digits):</div>
               </div>
               <PinSetter onSave={savePin} />
+              {isInventoryOwner&&<AutoSubmitSettings/>}
             </div>
           )}
         </div>
@@ -1472,7 +1501,8 @@ export default function InventoryPage() {
         <div className={orderReqOpen?"modal-ov":""} style={orderReqOpen?undefined:{maxWidth:760,margin:"16px auto",padding:16}}>
           <div className="modal anim" style={{maxHeight:"90vh",overflowY:"auto"}}>
             <div className="modal-title">{orderReqOpen?"➕ Add Items to Draft":"📋 Order Drafts"}</div>
-            <p style={{fontSize:13,color:"var(--text2)"}}>Draft items are not pending orders. No email is sent until you choose Send for Ordering. Drafts sync across devices signed into the same account. Open this updated app on each device once to combine its old saved list. Overlapping items are not added twice; different quantities are flagged for review.</p>
+            <p style={{fontSize:13,color:"var(--text2)"}}>Drafts sync across devices. Items become pending orders when manually sent or when the owner’s auto-submit rules run. Different quantities are flagged for review.</p>
+            {isInventoryOwner&&!orderReqOpen&&<AutoSubmitSettings/>}
             {draftSaveError&&<p role="alert" style={{color:"#fca5a5"}}>{draftSaveError}</p>}
             {!draftReady&&<p role="status">Loading saved draft…</p>}
             <div style={{display:"flex",gap:10,alignItems:"center",flexWrap:"wrap",marginBottom:12}}>

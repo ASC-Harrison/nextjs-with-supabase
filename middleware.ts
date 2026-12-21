@@ -162,6 +162,12 @@ export async function middleware(request: NextRequest) {
     return withSecurityHeaders(NextResponse.next());
   }
 
+  // The scheduler route verifies its distinct Vault token inside a service-only RPC.
+  if (pathname === "/api/auto-submit-worker" && request.method === "POST") {
+    if (!rateLimit(`auto-submit:${ip}`, 30)) return jsonError("Too many requests", 429);
+    return withSecurityHeaders(NextResponse.next());
+  }
+
   const userAgent = (request.headers.get("user-agent") ?? "").toLowerCase();
   if (
     pathname === "/api/inventory-check" &&
