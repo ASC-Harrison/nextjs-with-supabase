@@ -439,6 +439,7 @@ export default function InventoryPage() {
   const [areaEditOpen,setAreaEditOpen]=useState(false);
   const [areaAdjusting,setAreaAdjusting]=useState<string|null>(null);
   const areaAdjustLock=useRef(false);
+  const [areaPendingDelta,setAreaPendingDelta]=useState<Record<string,number>>({});
   const [areaEditRow,setAreaEditRow]=useState<AreaInvRow|null>(null);
   const [areaEditOnHand,setAreaEditOnHand]=useState<string>("");
   const [areaEditPar,setAreaEditPar]=useState<string>("");
@@ -717,19 +718,41 @@ export default function InventoryPage() {
   async function doSaveItemStatus(itemId:string,order_status:string,backordered:boolean,itemName?:string){setItemStatusSaving(true);try{const cleanStatus=(order_status||"IN STOCK").trim().toUpperCase();const{error}=await supabase.from("items").update({order_status:cleanStatus,backordered:!!backordered}).eq("id",itemId);if(error)throw error;if(item&&item.id===itemId)setItem({...item,order_status:cleanStatus,backordered:!!backordered});setMatches((prev)=>prev.map((m)=>m.id===itemId?{...m,order_status:cleanStatus,backordered:!!backordered}:m));setTotals((prev)=>prev.map((r)=>r.item_id===itemId?{...r,order_status:cleanStatus,backordered:!!backordered}:r));setAreaInv((prev)=>prev.map((r)=>r.item_id===itemId?{...r,order_status:cleanStatus,backordered:!!backordered}:r));if(totalsEditRow?.item_id===itemId){setTotalsEditRow({...totalsEditRow,order_status:cleanStatus,backordered:!!backordered});setTotalsOrderStatusInput(cleanStatus);setTotalsBackorderedInput(!!backordered);}if(areaEditRow?.item_id===itemId)setAreaEditRow({...areaEditRow,order_status:cleanStatus,backordered:!!backordered});setStatus(`Saved item status for ${itemName||item?.name||"item"}`);pushAudit({action:"ITEM_STATUS_SAVE",details:`Item=${itemName||item?.name||itemId} Status=${cleanStatus} Backordered=${backordered?"YES":"NO"}`});}catch(e:any){alert(`Status save failed: ${e?.message??"unknown error"}`);}finally{setItemStatusSaving(false);}}
   async function saveItemStatus(itemId:string,order_status:string,backordered:boolean,itemName?:string){if(locked&&tab!=="Totals"){setPendingItemStatusSave({item_id:itemId,order_status,backordered,item_name:itemName});openPin("itemStatusEdit");return;}await doSaveItemStatus(itemId,order_status,backordered,itemName);}
 
-  async function adjustAreaStock(row:AreaInvRow,delta:1|-1){
+  function changeAreaPending(row:AreaInvRow,step:1|-1){
     if(areaAdjustLock.current||isReadOnly||locked||!staffName.trim())return;
-    if(delta<0&&(row.on_hand??0)<=0)return;
+    const key=row.storage_area_id+":"+row.item_id;
+    setAreaPendingDelta(prev=>{
+      const next=Math.max(-(row.on_hand??0),Math.min(999999,(prev[key]??0)+step));
+      return {...prev,[key]:next};
+    });
+  }
+  function clearAreaPending(key:string){
+    setAreaPendingDelta(prev=>{const next={...prev};delete next[key];return next;});
+  }
+  async function adjustAreaStock(row:AreaInvRow,delta:number){
+    if(areaAdjustLock.current||isReadOnly||locked||!staffName.trim())return;
+    if(!Number.isInteger(delta)||delta===0||Math.abs(delta)>999999)return;
+    const key=row.storage_area_id+":"+row.item_id;
     areaAdjustLock.current=true;
-    setAreaAdjusting(row.storage_area_id+":"+row.item_id);
+    setAreaAdjusting(key);
     let changed=false;
     try{
-      // The item is consumed/added in its actual location, not Main Supply.
+      // Recheck before a bulk use so stale counts do not invite an overdraw.
+      if(delta<0){
+        const current=await fetchOnHand(row.storage_area_id,row.item_id);
+        if(current < -delta){
+          setAreaInv(prev=>prev.map(r=>r.storage_area_id===row.storage_area_id&&r.item_id===row.item_id?{...r,on_hand:current}:r));
+          clearAreaPending(key);
+          throw new Error("Only "+current+" remain in this location. Choose the quantity again.");
+        }
+      }
+      // Apply the entire selected quantity in one transaction at this location.
       const {error}=await supabase.rpc(delta<0?"use_stock":"add_stock",{
-        p_item_id:row.item_id,p_area_id:row.storage_area_id,p_qty:1,
+        p_item_id:row.item_id,p_area_id:row.storage_area_id,p_qty:Math.abs(delta),
       });
       if(error)throw error;
       changed=true;
+      clearAreaPending(key);
       const [onHand,building]=await Promise.all([
         fetchOnHand(row.storage_area_id,row.item_id),
         supabase.from("building_totals").select("building_on_hand").eq("item_id",row.item_id).single(),
@@ -880,9 +903,11 @@ export default function InventoryPage() {
                   <div className="sp mt3 dashboard-grid inventory-grid">
                     {filteredAreaInv.slice(0,200).map((r)=>{
                       const oh=r.on_hand??0;const par=r.par_level??0;const low=r.low_level??0;const isLow=par>0&&oh<=low;
+                      const rowKey=r.storage_area_id+":"+r.item_id;const pending=areaPendingDelta[rowKey]??0;
+                      const adjustmentBlocked=!!areaAdjusting||locked||staffMissing;
                       return (
                         <div key={`${r.storage_area_id}-${r.item_id}`} className={`item-card ${isLow?"low":"ok"}`} style={{cursor:"default"}}>
-                          <button type="button" onClick={()=>openAreaRowEditor(r)} disabled={!!areaAdjusting} className="area-edit-details" style={{display:"block",width:"100%",border:0,padding:0,background:"transparent",color:"inherit",textAlign:"left",font:"inherit",cursor:"pointer"}}>
+                          <button type="button" onClick={()=>openAreaRowEditor(r)} disabled={!!areaAdjusting||pending!==0} className="area-edit-details" style={{display:"block",width:"100%",border:0,padding:0,background:"transparent",color:"inherit",textAlign:"left",font:"inherit",cursor:"pointer"}}>
                           <div className="fxb">
                             <div style={{minWidth:0,flex:1}}>
                               <div className="i-name">{r.item_name}</div>
@@ -900,9 +925,22 @@ export default function InventoryPage() {
                           {r.notes && <div className="notes-txt">Notes: {r.notes}</div>}
                           <div className="edit-hint">Tap item to edit counts or PAR.</div>
                           </button>
-                          {!isReadOnly&&<div style={{display:"flex",alignItems:"center",gap:8,marginTop:12}}>
-                            <button type="button" className="btn btn-gh" style={{flex:1,minHeight:44,fontWeight:800}} aria-label={`Use one ${r.item_name} from ${r.storage_area_name}`} disabled={!!areaAdjusting||locked||staffMissing||oh<=0} onClick={()=>void adjustAreaStock(r,-1)}>− Use 1</button>
-                            <button type="button" className="btn btn-gh" style={{flex:1,minHeight:44,fontWeight:800}} aria-label={`Add one ${r.item_name} to ${r.storage_area_name}`} disabled={!!areaAdjusting||locked||staffMissing} onClick={()=>void adjustAreaStock(r,1)}>+ Add 1</button>
+                          {!isReadOnly&&<div style={{marginTop:12}}>
+                            <div style={{display:"flex",alignItems:"center",gap:8}}>
+                              <button type="button" className="btn btn-gh" style={{flex:1,minHeight:44,fontWeight:800}} aria-label={`Select one more to use from ${r.storage_area_name}: ${r.item_name}`} disabled={adjustmentBlocked||oh+pending<=0} onClick={()=>changeAreaPending(r,-1)}>− Use 1</button>
+                              <button type="button" className="btn btn-gh" style={{flex:1,minHeight:44,fontWeight:800}} aria-label={`Select one more to add to ${r.storage_area_name}: ${r.item_name}`} disabled={adjustmentBlocked||pending>=999999} onClick={()=>changeAreaPending(r,1)}>+ Add 1</button>
+                            </div>
+                            {pending!==0&&<div style={{marginTop:9,padding:"10px",border:"1px solid var(--border)",borderRadius:8,background:"var(--surface)"}}>
+                              <div role="status" style={{display:"flex",justifyContent:"space-between",gap:8,fontSize:13,fontWeight:800}}>
+                                <span>{pending>0?`+ ${pending} to add`:`− ${Math.abs(pending)} to use`}</span>
+                                <span>New on hand: {Math.max(0,oh+pending)}</span>
+                              </div>
+                              <div style={{fontSize:11,color:"var(--text3)",marginTop:4}}>Not saved yet. Tap more times if needed.</div>
+                              <div style={{display:"flex",gap:8,marginTop:8}}>
+                                <button type="button" className="btn btn-ac" style={{flex:1,minHeight:44,fontWeight:800}} disabled={adjustmentBlocked||oh+pending<0} onClick={()=>void adjustAreaStock(r,pending)}>{pending>0?`Save: Add ${pending}`:`Save: Use ${Math.abs(pending)}`}</button>
+                                <button type="button" className="btn btn-gh" disabled={!!areaAdjusting} onClick={()=>clearAreaPending(rowKey)}>Cancel</button>
+                              </div>
+                            </div>}
                           </div>}
                           {areaAdjusting===r.storage_area_id+":"+r.item_id&&<div role="status" style={{fontSize:11,marginTop:6,color:"var(--text3)"}}>Saving…</div>}
                         </div>
@@ -910,7 +948,7 @@ export default function InventoryPage() {
                     })}
                     {filteredAreaInv.length===0&&!areaInvLoading&&<div style={{textAlign:"center",padding:"28px 0",color:"var(--text4)",fontSize:13}}>{isPackCart(selectedAreaName)&&areaInv.length===0?"No assigned packs yet. Use Restock / Transfer to move stock into this cart.":"No items found"}</div>}
                   </div>
-                  <div style={{marginTop:14,fontSize:11,color:"var(--text4)"}}>Use −1 for actual consumption and +1 for new stock or a count correction. To move stock between locations, use Restock / Transfer. Showing up to 200 rows.</div>
+                  <div style={{marginTop:14,fontSize:11,color:"var(--text4)"}}>Tap Use 1 or Add 1 repeatedly, then Save once. Nothing is changed until you save. To move stock between locations, use Restock / Transfer. Showing up to 200 rows.</div>
                   {areaEditOpen && areaEditRow && (
                     <AscModal title="Edit area item" okText="Save" onCancel={()=>setAreaEditOpen(false)} onOk={async()=>{try{const payload=buildAreaSavePayload(areaEditRow);await saveAreaRow(payload);}catch(e:any){alert(e?.message??"Invalid values");}}}>
                       <div style={{marginBottom:14}}>
