@@ -296,10 +296,13 @@ function TabBtn({active,onClick,children}:{active:boolean;onClick:()=>void;child
 function ModeBtn({active,danger,onClick,children}:{active:boolean;danger?:boolean;onClick:()=>void;children:React.ReactNode}){return <button onClick={onClick} className={`mode-btn ${danger?"mode-use":"mode-rst"} ${active?"on":"off"}`}>{children}</button>;}
 function QtyBtn({onClick,children}:{onClick:()=>void;children:React.ReactNode}){return <button type="button" onClick={(e)=>{e.preventDefault();e.stopPropagation();onClick();}} className="qty-btn">{children}</button>;}
 
-function ScanReorderSwitch({ itemId }: { itemId: string }) {
+function ScanReorderSwitch({ itemId, unit, isActive }: { itemId: string; unit: string | null; isActive: boolean | null }) {
   const [data,setData]=useState<{enabled:boolean;eligible:boolean;low:number|null;par:number|null}|null>(null);
   const [busy,setBusy]=useState(false);
   const [message,setMessage]=useState("");
+  const [loadAttempt,setLoadAttempt]=useState(0);
+  const [loadError,setLoadError]=useState("");
+  const [savingError,setSavingError]=useState(false);
   async function call(enabled?: boolean) {
     const { data: { session } } = await supabase.auth.getSession();
     if (!session) throw new Error("Please sign in again.");
@@ -315,31 +318,39 @@ function ScanReorderSwitch({ itemId }: { itemId: string }) {
   }
   useEffect(()=>{
     let active=true;
-    void call().then(d=>{if(active)setData(d);}).catch(e=>{if(active)setMessage(e instanceof Error?e.message:"Could not load the setting.");});
+    setLoadError("");
+    void call().then(d=>{if(active)setData(d);}).catch(e=>{if(active)setLoadError(e instanceof Error?e.message:"Could not load the setting.");});
     return ()=>{active=false;};
-  },[itemId]); // eslint-disable-line react-hooks/exhaustive-deps
+  },[itemId,loadAttempt]); // eslint-disable-line react-hooks/exhaustive-deps
   async function toggle(enabled:boolean) {
     if (busy || !data || (enabled && !data.eligible)) return;
-    if (enabled && !window.confirm("Does the vendor sell this item individually? Enable only if the item is both counted and purchased by the each.")) return;
     setBusy(true);
     setMessage("");
+    setSavingError(false);
     try {
       setData(await call(enabled));
       setMessage(enabled ? "On. Future Use transactions can add this item to your draft Order List." : "Off. Existing draft items were not changed.");
-    } catch(e) { setMessage(e instanceof Error ? e.message : "Could not save the setting."); }
+    } catch(e) { setSavingError(true); setMessage(e instanceof Error ? e.message : "Could not save the setting."); }
     finally { setBusy(false); }
   }
+  const invalidReason = !data || data.eligible ? "" :
+    !isActive ? "This item is inactive. Restore it before enabling auto-reorder." :
+    !["EA","EACH"].includes((unit??"").trim().toUpperCase()) ? "This item’s saved unit is "+(unit||"not set")+". Auto-reorder currently supports individually counted and purchased items (EA / Each)." :
+    data.low===null || data.par===null || data.low<0 || data.par<=data.low ? "Save a Low level of 0 or more and a PAR greater than Low. Then reopen Edit Item." :
+    "This item has a box or pack size greater than one. Auto-reorder currently requires individually purchased items.";
   return <div className="c-panel mb3">
     <div className="s-title">Reorder after stock use</div>
     <label className="chk-row">
       <input type="checkbox" role="switch" checked={data?.enabled??false} disabled={busy||!data||(!data.eligible&&!data.enabled)}
         onChange={e=>void toggle(e.target.checked)}/>
-      <span>Auto-add to Order List</span>
+      <span>Auto-add to Order List {busy?" · Saving…":data?.enabled?" · ON":data?" · OFF":""}</span>
     </label>
-    <p style={{fontSize:12,color:"var(--text2)"}}>For items counted and bought individually. Uses saved building-wide Low and PAR levels. Draft only; nothing is sent.</p>
+    <p style={{fontSize:12,color:"var(--text2)"}}>Enable only if this item is both counted and purchased individually. Future Use transactions at or below the saved building-wide Low can add a draft up to PAR. Nothing is sent automatically.</p>
     {data && <p style={{fontSize:12,color:"var(--text2)"}}>Saved Low: {data.low??"Not set"} · Saved PAR: {data.par??"Not set"}</p>}
-    {data && !data.eligible && <p style={{fontSize:12,color:"var(--text2)"}}>Requires an active EA item with no box pack and a saved PAR above Low. Save item settings first, then reopen this screen.</p>}
-    {message && <p role="status">{message}</p>}
+    {!data && !loadError && <p role="status">Loading auto-reorder setting…</p>}
+    {loadError && <div role="alert" style={{color:"#fca5a5"}}>{loadError} <button type="button" className="btn" onClick={()=>setLoadAttempt(n=>n+1)}>Retry</button></div>}
+    {invalidReason && <p role="status" style={{fontSize:12,color:"#fbbf24"}}>{invalidReason}</p>}
+    {message && <p role={savingError?"alert":"status"} style={{color:savingError?"#fca5a5":"#6ee7b7"}}>{message}</p>}
   </div>;
 }
 
@@ -1213,7 +1224,7 @@ export default function InventoryPage() {
               <button onClick={async()=>{const n=parseIntSafe(parInput);if(n===null||n<0)return alert("Enter a valid PAR (0 or more).");const res=await fetch("/api/building-inventory/update",{method:"POST",headers:{"Content-Type":"application/json"},cache:"no-store",body:JSON.stringify({item_id:totalsEditRow.item_id,action:"SET_PAR",par_level:n})});const json=await res.json();if(!json.ok)return alert(`PAR update failed: ${json.error}`);pushAudit({action:"TOTALS_ADJUST",details:`PAR Set Item=${totalsEditRow.name} Par=${n}`});setTotalsEditOpen(false);await loadTotals();}} className="btn btn-ac s0">Set PAR</button>
             </div>
           </div>
-          {isInventoryOwner && <ScanReorderSwitch key={totalsEditRow.item_id} itemId={totalsEditRow.item_id}/>}
+          {isInventoryOwner && <ScanReorderSwitch key={totalsEditRow.item_id} itemId={totalsEditRow.item_id} unit={totalsEditRow.unit} isActive={totalsEditRow.is_active}/>}
           <div className="c-panel mb3">
             <div className="s-title">Item details</div>
             <div className="g2 mt2">
