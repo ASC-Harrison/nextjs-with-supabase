@@ -68,8 +68,6 @@ type Order = {
 };
 
 const deliveryStates = ["ORDERED", "BACKORDERED", "AWAITING"];
-const centerDate = new Intl.DateTimeFormat("sv-SE", { timeZone: "America/Chicago", year:"numeric", month:"2-digit", day:"2-digit" });
-function deliveryDay(date: string) { return Date.parse(date.slice(0,10)+"T00:00:00Z")/86400000; }
 function hasOutstandingDelivery(order: Order) {
   return deliveryStates.includes(order.status) && (order.qty_actual_received ?? 0) < (order.qty_actual_ordered ?? order.qty_requested);
 }
@@ -78,14 +76,12 @@ function pendingReminderCompletedByOrdering(order: Order) {
   if (order.last_follow_up_note !== PENDING_ORDER_REMINDER_NOTE || !order.confirmed_at || !order.last_follow_up_at || order.status === "PENDING") return false;
   return Date.parse(order.confirmed_at) >= Date.parse(order.last_follow_up_at);
 }
-function waitingForFollowUpAcknowledgment(order: Order) {
-  return hasOutstandingDelivery(order) && Boolean(order.last_follow_up_at && !order.follow_up_acknowledged_at) && !pendingReminderCompletedByOrdering(order);
+function hasSentDeliveryFollowUp(order: Order) {
+  return hasOutstandingDelivery(order) && Boolean(order.last_follow_up_at && order.last_follow_up_note?.trim())
+    && order.last_follow_up_note !== PENDING_ORDER_REMINDER_NOTE;
 }
-function deliveryDelay(order: Order, today: number) {
-  if (!hasOutstandingDelivery(order)) return 0;
-  if (order.expected_delivery_date) return Math.max(0,today-deliveryDay(order.expected_delivery_date));
-  const since = Date.parse(order.confirmed_at || order.created_at);
-  return Number.isFinite(since) ? Math.max(0,today-deliveryDay(centerDate.format(since))-6) : 0;
+function waitingForFollowUpAcknowledgment(order: Order) {
+  return hasSentDeliveryFollowUp(order) && !order.follow_up_acknowledged_at;
 }
 
 const RECEIPT_EXCEPTION_OPTIONS = [
@@ -585,8 +581,6 @@ export default function OrderHistoryPage() {
   const [pendingPriceInputs, setPendingPriceInputs] = useState<Record<string,string>>({});
   const [pendingPriceSavingId, setPendingPriceSavingId] = useState<string | null>(null);
 
-  const [today,setToday]=useState(()=>deliveryDay(centerDate.format(Date.now())));
-  useEffect(()=>{const tick=()=>setToday(deliveryDay(centerDate.format(Date.now()))); const timer=setInterval(tick,60000); window.addEventListener("focus",tick);return()=>{clearInterval(timer);window.removeEventListener("focus",tick);};},[]);
   const historyVersion = useRef(0);
   useEffect(() => {
     let refreshTimer: ReturnType<typeof setTimeout> | null = null;
@@ -647,13 +641,11 @@ export default function OrderHistoryPage() {
   }, [orders]);
 
   const followUpOrders = useMemo(() => {
-    const waitingSince = (order: Order) => waitingForFollowUpAcknowledgment(order)
-      ? (Date.parse(order.last_follow_up_at!) || 0)
-      : 0;
     return orders
-      .filter(order => waitingForFollowUpAcknowledgment(order) || deliveryDelay(order, today) > 0)
-      .sort((a, b) => waitingSince(b) - waitingSince(a) || deliveryDelay(b, today) - deliveryDelay(a, today));
-  }, [orders, today]);
+      .filter(hasSentDeliveryFollowUp)
+      .sort((a, b) => Number(waitingForFollowUpAcknowledgment(b)) - Number(waitingForFollowUpAcknowledgment(a))
+        || (Date.parse(b.last_follow_up_at!) || 0) - (Date.parse(a.last_follow_up_at!) || 0));
+  }, [orders]);
 
   const filtered = useMemo(() => {
     const activeStatuses = ["PENDING", "ORDERED", "BACKORDERED", "AWAITING"];
@@ -1441,7 +1433,7 @@ This does NOT add ${qtyThisDelivery} to the inventory count. Use “Add to Inven
           </div>
 
           {isKaya===false&&!isAndrea&&<button type="button" className={`view-tab ${orderView==="KAYA_UPDATES"?"active":""}`} aria-pressed={orderView==="KAYA_UPDATES"} onClick={()=>setOrderView("KAYA_UPDATES")}>Kaya Updates</button>}
-          {orderView==="LATE" && <p>Delivery follow-ups waiting for Kaya to acknowledge appear first. Pending-order reminders clear once the item is marked ordered. Orders past their expected delivery date, or waiting at least 7 calendar days without a date, also appear. Completed receipts drop off automatically.</p>}
+          {orderView==="LATE" && <p>Only items you explicitly sent a delivery follow-up about appear here. Waiting for Kaya to acknowledge appears first; acknowledged follow-ups stay until the order is received. Newly ordered or overdue items without a sent follow-up, and bulk Pending reminders, do not appear.</p>}
           <div className="controls">
             <input value={search} onChange={e => setSearch(e.target.value)} placeholder="Search item, vendor, staff…" className="inp" />
             <select value={staffFilter} onChange={e => setStaffFilter(e.target.value)} className="inp inp-sel">
