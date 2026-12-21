@@ -333,11 +333,14 @@ function ScanReorderSwitch({ itemId, unit, isActive }: { itemId: string; unit: s
     } catch(e) { setSavingError(true); setMessage(e instanceof Error ? e.message : "Could not save the setting."); }
     finally { setBusy(false); }
   }
+  const normalizedUnit=(unit??"").trim().toUpperCase();
+  const supportedUnit=["EA","EACH","BX","BOX","BOXES"].includes(normalizedUnit);
+  const countUnit=["BX","BOX","BOXES"].includes(normalizedUnit)?"BX":normalizedUnit==="EA"||normalizedUnit==="EACH"?"EA":unit||"";
   const invalidReason = !data || data.eligible ? "" :
     !isActive ? "This item is inactive. Restore it before enabling auto-reorder." :
-    !["EA","EACH"].includes((unit??"").trim().toUpperCase()) ? "This item’s saved unit is "+(unit||"not set")+". Auto-reorder currently supports individually counted and purchased items (EA / Each)." :
+    !supportedUnit ? "This item’s saved unit is "+(unit||"not set")+". Auto-reorder supports items counted and purchased by the box (BX / Box) or each (EA / Each)." :
     data.low===null || data.par===null || data.low<0 || data.par<=data.low ? "Save a Low level of 0 or more and a PAR greater than Low. Then reopen Edit Item." :
-    "This item has a box or pack size greater than one. Auto-reorder currently requires individually purchased items.";
+    "This EA item has a box or pack size greater than one. Verify its counting and purchasing unit before enabling auto-reorder.";
   return <div className="c-panel mb3">
     <div className="s-title">Reorder after stock use</div>
     <label className="chk-row">
@@ -345,8 +348,8 @@ function ScanReorderSwitch({ itemId, unit, isActive }: { itemId: string; unit: s
         onChange={e=>void toggle(e.target.checked)}/>
       <span>Auto-add to Order List {busy?" · Saving…":data?.enabled?" · ON":data?" · OFF":""}</span>
     </label>
-    <p style={{fontSize:12,color:"var(--text2)"}}>Enable only if this item is both counted and purchased individually. Future Use transactions at or below the saved building-wide Low can add a draft up to PAR. Nothing is sent automatically.</p>
-    {data && <p style={{fontSize:12,color:"var(--text2)"}}>Saved Low: {data.low??"Not set"} · Saved PAR: {data.par??"Not set"}</p>}
+    <p style={{fontSize:12,color:"var(--text2)"}}>Enable only when the item is counted and purchased in the same unit (BX or EA). Future Use transactions at or below the saved building-wide Low add a draft up to PAR unless an order or draft already exists. Nothing is sent automatically.</p>
+    {data && <p style={{fontSize:12,color:"var(--text2)"}}>Saved Low: {data.low??"Not set"}{data.low!==null&&countUnit?` ${countUnit}`:""} · Saved PAR: {data.par??"Not set"}{data.par!==null&&countUnit?` ${countUnit}`:""}</p>}
     {!data && !loadError && <p role="status">Loading auto-reorder setting…</p>}
     {loadError && <div role="alert" style={{color:"#fca5a5"}}>{loadError} <button type="button" className="btn" onClick={()=>setLoadAttempt(n=>n+1)}>Retry</button></div>}
     {invalidReason && <p role="status" style={{fontSize:12,color:"#fbbf24"}}>{invalidReason}</p>}

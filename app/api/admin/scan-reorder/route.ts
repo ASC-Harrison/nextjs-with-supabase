@@ -19,13 +19,15 @@ async function handle(req: Request) {
     if (item.error || setting.error) throw item.error || setting.error;
     if (!item.data) return respond({ok:false,error:"Item not found."},404);
     const { unit,units_per_box,is_box_item,is_active,low_level:low,par_level:par }=item.data;
-    const eligible=Boolean(is_active && ["EA","EACH"].includes(String(unit).trim().toUpperCase()) &&
-      !is_box_item && (units_per_box??1)<=1 && Number.isInteger(low) && Number.isInteger(par) && low>=0 && par>low);
+    const normalizedUnit=String(unit??"").trim().toUpperCase();
+    const boxUnit=["BX","BOX","BOXES"].includes(normalizedUnit);
+    const eachUnit=["EA","EACH"].includes(normalizedUnit) && !is_box_item && (units_per_box??1)<=1;
+    const eligible=Boolean(is_active && (boxUnit || eachUnit) && Number.isInteger(low) && Number.isInteger(par) && low>=0 && par>low);
     let enabled=setting.data?.enabled===true;
     if (req.method==="POST") {
       const body=await req.json().catch(()=>null);
       if (typeof body?.enabled!=="boolean") return respond({ok:false,error:"Choose On or Off."},400);
-      if (body.enabled && !eligible) return respond({ok:false,error:"Save a valid Low and PAR for an active item counted in EA first."},409);
+      if (body.enabled && !eligible) return respond({ok:false,error:"Save a valid Low and PAR for an active item counted and purchased in BX or EA first."},409);
       const result=await supabaseAdmin.from("scan_reorder_settings").upsert({item_id:itemId,draft_user_id:id,enabled:body.enabled},{onConflict:"item_id"}).select("enabled").single();
       if(result.error)throw result.error;
       enabled=result.data.enabled;
