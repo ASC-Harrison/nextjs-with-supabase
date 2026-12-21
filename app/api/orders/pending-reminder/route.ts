@@ -7,7 +7,7 @@ const ALLOWED_ROLES = ["admin", "staff", "preop"];
 import {ORDERING_EMAILS} from "@/lib/ordering-contact";
 const APP_URL = process.env.NEXT_PUBLIC_APP_URL || "https://nextjs-with-supabase-gamma-rosy.vercel.app";
 const SUBJECT = "Pending Orders Reminder";
-const NOTE = "Reminder sent to Kaya with all items that are still pending and need to be ordered.";
+import { PENDING_ORDER_REMINDER_NOTE as NOTE } from "@/lib/pending-order-reminder";
 
 type PendingOrder = {
   id: string;

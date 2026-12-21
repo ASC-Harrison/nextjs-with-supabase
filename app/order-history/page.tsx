@@ -4,6 +4,7 @@ import { useEffect, useState, useMemo, useRef } from "react";
 import { useRouter } from "next/navigation";
 import { createPortal } from "react-dom";
 import { createClient } from "@supabase/supabase-js";
+import { PENDING_ORDER_REMINDER_NOTE } from "@/lib/pending-order-reminder";
 
 const supabase = createClient(
   process.env.NEXT_PUBLIC_SUPABASE_URL!,
@@ -72,8 +73,13 @@ function deliveryDay(date: string) { return Date.parse(date.slice(0,10)+"T00:00:
 function hasOutstandingDelivery(order: Order) {
   return deliveryStates.includes(order.status) && (order.qty_actual_received ?? 0) < (order.qty_actual_ordered ?? order.qty_requested);
 }
+// A reminder to PLACE a pending order is fulfilled by placing that order.
+function pendingReminderCompletedByOrdering(order: Order) {
+  if (order.last_follow_up_note !== PENDING_ORDER_REMINDER_NOTE || !order.confirmed_at || !order.last_follow_up_at || order.status === "PENDING") return false;
+  return Date.parse(order.confirmed_at) >= Date.parse(order.last_follow_up_at);
+}
 function waitingForFollowUpAcknowledgment(order: Order) {
-  return hasOutstandingDelivery(order) && Boolean(order.last_follow_up_at && !order.follow_up_acknowledged_at);
+  return hasOutstandingDelivery(order) && Boolean(order.last_follow_up_at && !order.follow_up_acknowledged_at) && !pendingReminderCompletedByOrdering(order);
 }
 function deliveryDelay(order: Order, today: number) {
   if (!hasOutstandingDelivery(order)) return 0;
@@ -1206,7 +1212,7 @@ This does NOT add ${qtyThisDelivery} to the inventory count. Use “Add to Inven
       if (!response.ok || !json.ok) throw new Error(json.error || "Could not send the Pending reminder");
       const counts = new Map<string, number>((json.orders || []).map((order: { id:string; count:number }) => [order.id, order.count]));
       ++historyVersion.current;
-      setOrders(prev => prev.map(order => counts.has(order.id) ? {
+      setOrders(prev => prev.map(order => counts.has(order.id) && order.status === "PENDING" ? {
         ...order,
         last_follow_up_note:json.follow_up.note,
         last_follow_up_by:json.follow_up.sent_by,
@@ -1435,7 +1441,7 @@ This does NOT add ${qtyThisDelivery} to the inventory count. Use “Add to Inven
           </div>
 
           {isKaya===false&&!isAndrea&&<button type="button" className={`view-tab ${orderView==="KAYA_UPDATES"?"active":""}`} aria-pressed={orderView==="KAYA_UPDATES"} onClick={()=>setOrderView("KAYA_UPDATES")}>Kaya Updates</button>}
-          {orderView==="LATE" && <p>Follow-ups waiting for Kaya to acknowledge appear first, even if the order isn’t late. This list also shows orders past their expected delivery date, or waiting at least 7 calendar days with no delivery date. Completed receipts drop off automatically.</p>}
+          {orderView==="LATE" && <p>Delivery follow-ups waiting for Kaya to acknowledge appear first. Pending-order reminders clear once the item is marked ordered. Orders past their expected delivery date, or waiting at least 7 calendar days without a date, also appear. Completed receipts drop off automatically.</p>}
           <div className="controls">
             <input value={search} onChange={e => setSearch(e.target.value)} placeholder="Search item, vendor, staff…" className="inp" />
             <select value={staffFilter} onChange={e => setStaffFilter(e.target.value)} className="inp inp-sel">
@@ -1559,7 +1565,9 @@ This does NOT add ${qtyThisDelivery} to the inventory count. Use “Add to Inven
                       <div style={{ fontSize:11, color:"#d8b4fe", marginTop:8, background:"rgba(168,85,247,0.08)", border:"1px solid rgba(168,85,247,0.25)", borderRadius:7, padding:"7px 9px", lineHeight:1.45 }}>
                         💬 <strong>Last follow-up:</strong> {order.last_follow_up_note}<br />
                         <span style={{ color:"#64748b" }}>{order.last_follow_up_by || "Staff"} · {formatTime(order.last_follow_up_at)}{(order.follow_up_count || 0) > 1 ? ` · ${order.follow_up_count} follow-ups` : ""}</span>
-                        {order.follow_up_acknowledged_at ? (
+                        {pendingReminderCompletedByOrdering(order) && !order.follow_up_acknowledged_at ? (
+                          <><br /><span style={{color:"#6ee7b7"}}>✓ Pending reminder completed when marked ordered · {formatTime(order.confirmed_at!)}</span></>
+                        ) : order.follow_up_acknowledged_at ? (
                           <><br /><span style={{color:"#6ee7b7"}}>✓ {order.follow_up_acknowledged_by === "Kaya (duplicate cleared)" ? "Duplicate cleared by Kaya" : `Acknowledged by ${order.follow_up_acknowledged_by || "Kaya"}`} · {formatTime(order.follow_up_acknowledged_at)}</span></>
                         ) : (
                           <><br /><span style={{color:"#fcd34d"}}>Waiting for Kaya to acknowledge</span>{isKaya && <button type="button" disabled={acknowledgementSaving===`${order.id}:FOLLOW_UP`} onClick={()=>acknowledgeOrder(order,"FOLLOW_UP")} style={{display:"block",marginTop:7,border:0,borderRadius:7,background:"#059669",color:"#fff",padding:"8px 11px",fontWeight:900,cursor:"pointer"}}>{acknowledgementSaving===`${order.id}:FOLLOW_UP`?"Saving…":"Acknowledge & Add Note"}</button>}
