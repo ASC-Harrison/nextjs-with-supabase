@@ -437,6 +437,8 @@ export default function InventoryPage() {
   const [areaParOnly,setAreaParOnly]=useState(false);
   const [areaLowOnly,setAreaLowOnly]=useState(false);
   const [areaEditOpen,setAreaEditOpen]=useState(false);
+  const [areaAdjusting,setAreaAdjusting]=useState<string|null>(null);
+  const areaAdjustLock=useRef(false);
   const [areaEditRow,setAreaEditRow]=useState<AreaInvRow|null>(null);
   const [areaEditOnHand,setAreaEditOnHand]=useState<string>("");
   const [areaEditPar,setAreaEditPar]=useState<string>("");
@@ -617,7 +619,7 @@ export default function InventoryPage() {
   },[]);// eslint-disable-line
 
 
-  async function loadAreaInventory(){if(!areaId)return;setAreaInvLoading(true);setAreaInvError("");try{const base=supabase.from("storage_inventory_area_view").select("storage_area_id,storage_area_name,item_id,item_name,on_hand,par_level,low_level,unit,vendor,category,reference_number,notes,order_status,backordered").eq("storage_area_id",areaId);const{data,error}=await (isPackCart(selectedAreaName)?base.or("par_level.gt.0,on_hand.gt.0"):base.gt("par_level",0)).order("item_name",{ascending:true});if(error)throw error;setAreaInv((data as AreaInvRow[])??[]);pushAudit({action:"AREA_LIST_LOAD",details:`Area=${selectedAreaName} Rows=${(data as any[])?.length??0}`});}catch(e:any){setAreaInv([]);setAreaInvError(e?.message??"Failed to load area list");}finally{setAreaInvLoading(false);}}
+  async function loadAreaInventory(){if(!areaId)return;setAreaInvLoading(true);setAreaInvError("");try{const base=supabase.from("storage_inventory_area_view").select("storage_area_id,storage_area_name,item_id,item_name,on_hand,par_level,low_level,unit,vendor,category,reference_number,notes,order_status,backordered").eq("storage_area_id",areaId);const{data,error}=await (isPackCart(selectedAreaName)?base:base.or("par_level.gt.0,on_hand.gt.0")).order("item_name",{ascending:true});if(error)throw error;setAreaInv((data as AreaInvRow[])??[]);pushAudit({action:"AREA_LIST_LOAD",details:`Area=${selectedAreaName} Rows=${(data as any[])?.length??0}`});}catch(e:any){setAreaInv([]);setAreaInvError(e?.message??"Failed to load area list");}finally{setAreaInvLoading(false);}}
 
   useEffect(()=>{if(!scannerOpen)stopScanner();},[scannerOpen]);// eslint-disable-line
   useEffect(()=>{if(tab!=="Transaction"){stopScanner();setScannerOpen(false);}return()=>stopScanner();},[tab]);// eslint-disable-line
@@ -714,6 +716,41 @@ export default function InventoryPage() {
 
   async function doSaveItemStatus(itemId:string,order_status:string,backordered:boolean,itemName?:string){setItemStatusSaving(true);try{const cleanStatus=(order_status||"IN STOCK").trim().toUpperCase();const{error}=await supabase.from("items").update({order_status:cleanStatus,backordered:!!backordered}).eq("id",itemId);if(error)throw error;if(item&&item.id===itemId)setItem({...item,order_status:cleanStatus,backordered:!!backordered});setMatches((prev)=>prev.map((m)=>m.id===itemId?{...m,order_status:cleanStatus,backordered:!!backordered}:m));setTotals((prev)=>prev.map((r)=>r.item_id===itemId?{...r,order_status:cleanStatus,backordered:!!backordered}:r));setAreaInv((prev)=>prev.map((r)=>r.item_id===itemId?{...r,order_status:cleanStatus,backordered:!!backordered}:r));if(totalsEditRow?.item_id===itemId){setTotalsEditRow({...totalsEditRow,order_status:cleanStatus,backordered:!!backordered});setTotalsOrderStatusInput(cleanStatus);setTotalsBackorderedInput(!!backordered);}if(areaEditRow?.item_id===itemId)setAreaEditRow({...areaEditRow,order_status:cleanStatus,backordered:!!backordered});setStatus(`Saved item status for ${itemName||item?.name||"item"}`);pushAudit({action:"ITEM_STATUS_SAVE",details:`Item=${itemName||item?.name||itemId} Status=${cleanStatus} Backordered=${backordered?"YES":"NO"}`});}catch(e:any){alert(`Status save failed: ${e?.message??"unknown error"}`);}finally{setItemStatusSaving(false);}}
   async function saveItemStatus(itemId:string,order_status:string,backordered:boolean,itemName?:string){if(locked&&tab!=="Totals"){setPendingItemStatusSave({item_id:itemId,order_status,backordered,item_name:itemName});openPin("itemStatusEdit");return;}await doSaveItemStatus(itemId,order_status,backordered,itemName);}
+
+  async function adjustAreaStock(row:AreaInvRow,delta:1|-1){
+    if(areaAdjustLock.current||isReadOnly||locked||!staffName.trim())return;
+    if(delta<0&&(row.on_hand??0)<=0)return;
+    areaAdjustLock.current=true;
+    setAreaAdjusting(row.storage_area_id+":"+row.item_id);
+    let changed=false;
+    try{
+      // The item is consumed/added in its actual location, not Main Supply.
+      const {error}=await supabase.rpc(delta<0?"use_stock":"add_stock",{
+        p_item_id:row.item_id,p_area_id:row.storage_area_id,p_qty:1,
+      });
+      if(error)throw error;
+      changed=true;
+      const [onHand,building]=await Promise.all([
+        fetchOnHand(row.storage_area_id,row.item_id),
+        supabase.from("building_totals").select("building_on_hand").eq("item_id",row.item_id).single(),
+      ]);
+      if(building.error||!building.data)throw new Error("Building total could not be verified.");
+      const buildingOnHand=building.data.building_on_hand;
+      setAreaInv(prev=>prev.map(r=>r.storage_area_id===row.storage_area_id&&r.item_id===row.item_id?{...r,on_hand:onHand}:r));
+      setTotals(prev=>prev.map(r=>r.item_id===row.item_id?{...r,total_on_hand:buildingOnHand}:r));
+      await supabase.from("inventory_history").insert({
+        item_id:row.item_id,item_name:row.item_name,on_hand:buildingOnHand,
+        changed_by:staffName,change_type:delta<0?"USE":"ADJUST",
+      });
+      pushAudit({action:"AREA_ROW_EDIT_SAVE",details:`Area=${row.storage_area_name} Item=${row.item_name} Delta=${delta} OnHand=${onHand}`});
+      if(delta<0)void syncDraft().catch(()=>{});
+    }catch(e:any){
+      alert(changed?"Stock was adjusted, but the updated count could not be verified. Refresh the area list before trying again.":e?.message||"Could not adjust this item.");
+    }finally{
+      areaAdjustLock.current=false;
+      setAreaAdjusting(null);
+    }
+  }
 
   function openAreaRowEditor(row:AreaInvRow){setAreaEditRow(row);setAreaEditOnHand(String(row.on_hand??0));setAreaEditPar(String(row.par_level??0));setAreaEditLow(String(row.low_level??0));setAreaEditOpen(true);pushAudit({action:"AREA_ROW_EDIT_OPEN",details:`Area=${row.storage_area_name} Item=${row.item_name}`});}
   function buildAreaSavePayload(row:AreaInvRow){const onHand=parseIntSafe(areaEditOnHand);const par=parseIntSafe(areaEditPar);const low=parseIntSafe(areaEditLow);if(onHand===null||onHand<0)throw new Error("On-hand must be 0 or more.");if(par===null||par<0)throw new Error("Par must be 0 or more.");if(low===null||low<0)throw new Error("Low must be 0 or more.");return{storage_area_id:row.storage_area_id,item_id:row.item_id,on_hand:onHand,par_level:par,low_level:low};}
@@ -844,7 +881,8 @@ export default function InventoryPage() {
                     {filteredAreaInv.slice(0,200).map((r)=>{
                       const oh=r.on_hand??0;const par=r.par_level??0;const low=r.low_level??0;const isLow=par>0&&oh<=low;
                       return (
-                        <button key={`${r.storage_area_id}-${r.item_id}`} onClick={()=>openAreaRowEditor(r)} className={`item-card ${isLow?"low":"ok"}`}>
+                        <div key={`${r.storage_area_id}-${r.item_id}`} className={`item-card ${isLow?"low":"ok"}`} style={{cursor:"default"}}>
+                          <button type="button" onClick={()=>openAreaRowEditor(r)} disabled={!!areaAdjusting} className="area-edit-details" style={{display:"block",width:"100%",border:0,padding:0,background:"transparent",color:"inherit",textAlign:"left",font:"inherit",cursor:"pointer"}}>
                           <div className="fxb">
                             <div style={{minWidth:0,flex:1}}>
                               <div className="i-name">{r.item_name}</div>
@@ -860,13 +898,19 @@ export default function InventoryPage() {
                             {[["Par",par],["Low",low],["Unit",r.unit??"—"]].map(([l,v])=>(<div key={String(l)} className="stat-pill"><div className="stat-lbl">{l}</div><div className="stat-val">{v}</div></div>))}
                           </div>
                           {r.notes && <div className="notes-txt">Notes: {r.notes}</div>}
-                          <div className="edit-hint">Tap to edit (password required once per app session).</div>
-                        </button>
+                          <div className="edit-hint">Tap item to edit counts or PAR.</div>
+                          </button>
+                          {!isReadOnly&&<div style={{display:"flex",alignItems:"center",gap:8,marginTop:12}}>
+                            <button type="button" className="btn btn-gh" style={{flex:1,minHeight:44,fontWeight:800}} aria-label={`Use one ${r.item_name} from ${r.storage_area_name}`} disabled={!!areaAdjusting||locked||staffMissing||oh<=0} onClick={()=>void adjustAreaStock(r,-1)}>− Use 1</button>
+                            <button type="button" className="btn btn-gh" style={{flex:1,minHeight:44,fontWeight:800}} aria-label={`Add one ${r.item_name} to ${r.storage_area_name}`} disabled={!!areaAdjusting||locked||staffMissing} onClick={()=>void adjustAreaStock(r,1)}>+ Add 1</button>
+                          </div>}
+                          {areaAdjusting===r.storage_area_id+":"+r.item_id&&<div role="status" style={{fontSize:11,marginTop:6,color:"var(--text3)"}}>Saving…</div>}
+                        </div>
                       );
                     })}
                     {filteredAreaInv.length===0&&!areaInvLoading&&<div style={{textAlign:"center",padding:"28px 0",color:"var(--text4)",fontSize:13}}>{isPackCart(selectedAreaName)&&areaInv.length===0?"No assigned packs yet. Use Restock / Transfer to move stock into this cart.":"No items found"}</div>}
                   </div>
-                  <div style={{marginTop:14,fontSize:10,color:"var(--text4)"}}>Showing up to 200 rows to keep it fast on phones.</div>
+                  <div style={{marginTop:14,fontSize:11,color:"var(--text4)"}}>Use −1 for actual consumption and +1 for new stock or a count correction. To move stock between locations, use Restock / Transfer. Showing up to 200 rows.</div>
                   {areaEditOpen && areaEditRow && (
                     <AscModal title="Edit area item" okText="Save" onCancel={()=>setAreaEditOpen(false)} onOk={async()=>{try{const payload=buildAreaSavePayload(areaEditRow);await saveAreaRow(payload);}catch(e:any){alert(e?.message??"Invalid values");}}}>
                       <div style={{marginBottom:14}}>
