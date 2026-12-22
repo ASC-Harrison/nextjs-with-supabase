@@ -349,7 +349,7 @@ function ScanReorderSwitch({ itemId, unit, isActive }: { itemId: string; unit: s
         onChange={e=>void toggle(e.target.checked)}/>
       <span>Auto-add to Order List {busy?" · Saving…":data?.enabled?" · ON":data?" · OFF":""}</span>
     </label>
-    <p style={{fontSize:12,color:"var(--text2)"}}>Items counted individually and purchased by box are supported when the saved purchasing box size is configured. Future Use transactions at or below the saved building-wide Low add a draft up to PAR unless an order or draft already exists. Nothing is sent automatically.</p>
+    <p style={{fontSize:12,color:"var(--text2)"}}>Items counted individually and purchased by box are supported when the saved purchasing box size is configured. At or below Low, automatic drafts cover only the quantity needed to reach PAR after subtracting outstanding requests and deliveries. An unedited automatic draft updates as stock changes; unresolved issues or unit mismatches require review. If auto-send is enabled, eligible drafts follow your existing sending schedule.</p>
     {data && <p style={{fontSize:12,color:"var(--text2)"}}>{data.purchase_pack_size ? `Count EA · Order BX (${data.purchase_pack_size} EA/BX) · ` : ""}Saved Low: {data.low??"Not set"}{data.low!==null&&countUnit?` ${countUnit}`:""} · Saved PAR: {data.par??"Not set"}{data.par!==null&&countUnit?` ${countUnit}`:""}</p>}
     {!data && !loadError && <p role="status">Loading auto-reorder setting…</p>}
     {loadError && <div role="alert" style={{color:"#fca5a5"}}>{loadError} <button type="button" className="btn" onClick={()=>setLoadAttempt(n=>n+1)}>Retry</button></div>}
@@ -1312,7 +1312,7 @@ export default function InventoryPage() {
             const remaining=openOrderRemaining(totalsEditRow);
             return (
               <div className="alert-warn mb3" role="alert">
-                <div className="t">⚠️ Already on order · {totalsEditRow.order_status}</div>
+                <div className="t">⚠️ Latest open order · {totalsEditRow.order_status}</div>
                 <div className="b">
                   {remaining!==null?`${remaining} ${totalsEditRow.unit||"unit"}${remaining===1?"":"s"} still expected. `:"This item already has an open order. "}
                   {totalsEditRow.ordered_at?`Ordered ${new Date(totalsEditRow.ordered_at).toLocaleDateString("en-US",{month:"short",day:"numeric",year:"numeric"})}. `:""}
@@ -1579,7 +1579,7 @@ export default function InventoryPage() {
                             {(r.alert_note || r.notes) && <div style={{fontSize:11,color:"#fcd34d",marginTop:4,background:"rgba(245,158,11,0.08)",border:"1px solid rgba(245,158,11,0.2)",borderRadius:6,padding:"3px 8px"}}><strong>Permanent item alert:</strong> {r.alert_note || r.notes}</div>}
                             {hasOpenOrder(r) && (
                               <div style={{fontSize:11,color:"#fcd34d",marginTop:4,background:"rgba(245,158,11,0.08)",border:"1px solid rgba(245,158,11,0.3)",borderRadius:6,padding:"3px 8px"}}>
-                                ⚠️ Already on order{openOrderRemaining(r)!==null ? ` — ${openOrderRemaining(r)} still expected` : ""}{r.ordered_at ? ` — ordered ${new Date(r.ordered_at).toLocaleDateString("en-US",{month:"short",day:"numeric"})}` : ""} · {r.order_status}
+                                ⚠️ Latest open order{openOrderRemaining(r)!==null ? ` — ${openOrderRemaining(r)} still expected` : ""}{r.ordered_at ? ` — ordered ${new Date(r.ordered_at).toLocaleDateString("en-US",{month:"short",day:"numeric"})}` : ""} · {r.order_status}
                               </div>
                             )}
                             <div style={{display:"flex",gap:10,marginTop:4}}>
