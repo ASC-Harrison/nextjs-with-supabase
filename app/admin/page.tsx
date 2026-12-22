@@ -535,14 +535,9 @@ export default function AdminPage() {
     const ok = confirm(`Post used items to inventory?\n\nSession: ${selected.session_name}\nUsed lines: ${usedLines.length}\n\nThis will subtract ONLY used_qty and mark the session as posted.`);
     if (!ok) return;
     try {
-      for (const line of usedLines) {
-        const { error } = await supabase.rpc("use_stock", { p_item_id: line.item_id, p_area_id: line.storage_area_id, p_qty: line.used_qty });
-        if (error) throw new Error(`${oneItem(line.items)?.name || "Item"}: ${error.message}`);
-      }
-      const staff = staffNameInput.trim();
-      try { localStorage.setItem("ASC_CASE_POSTED_BY", staff); } catch {}
-      const { error: sessionError } = await supabase.from("case_pull_sessions").update({ is_posted: true, posted_at: new Date().toISOString(), posted_by: staff }).eq("id", selected.id);
-      if (sessionError) throw new Error(sessionError.message);
+      const {data,error}=await supabase.rpc("post_case_inventory",{p_session_id:selected.id,p_lines:null});
+      if(error) throw new Error(error.message);
+      if(data==="already_posted"){setToast("Already posted. No additional stock deducted."); await loadSessions(selectedCardId); return;}
       setToast("Used items posted to inventory ✅");
       await loadSessions(selectedCardId); await loadSessionItems(selected.id);
     } catch (e: any) { setToast(`Post failed: ${e?.message || "unknown error"}`); }
@@ -1399,7 +1394,7 @@ export default function AdminPage() {
                               <input value={staffNameInput} onChange={(e) => setStaffNameInput(e.target.value)} placeholder="Your name" className="flex-1 rounded-2xl bg-black/30 px-4 py-3 text-sm ring-1 ring-white/10 outline-none focus:ring-white/30" />
                               <button onClick={finalizeUsedItemsToInventory} disabled={selectedSession.is_posted} className="rounded-2xl bg-white px-4 py-3 text-sm font-extrabold text-black disabled:opacity-50">{selectedSession.is_posted ? "Already Posted" : "Finalize Used Items"}</button>
                             </div>
-                            <div className="mt-2 text-xs text-white/50">This subtracts only <span className="font-semibold">used_qty</span> from inventory and prevents double-posting.</div>
+                            <div className="mt-2 text-xs text-white/50">Enter only actual inventory units used, not planned or returned supplies. All deductions post together; insufficient stock blocks posting.</div>
                           </div>
                           {sessionItemsLoading ? <div className="mt-4 text-sm text-white/60">Loading session lines…</div>
                             : sessionItems.length === 0 ? <div className="mt-4 text-sm text-white/60">No lines in this session.</div>
@@ -1423,7 +1418,7 @@ export default function AdminPage() {
                                               </div>
                                               <div><div className="mb-1 text-xs text-white/55">Planned</div><input defaultValue={String(row.planned_qty ?? 0)} onFocus={(e) => e.currentTarget.select()} onBlur={(e) => saveSessionItem(row, "planned_qty", e.target.value)} disabled={selectedSession.is_posted} className="w-full rounded-2xl bg-white/5 px-3 py-3 text-sm font-extrabold ring-1 ring-white/10 outline-none focus:ring-white/30 disabled:opacity-60" /></div>
                                               <div><div className="mb-1 text-xs text-white/55">Pulled</div><input defaultValue={String(row.pulled_qty ?? 0)} onFocus={(e) => e.currentTarget.select()} onBlur={(e) => saveSessionItem(row, "pulled_qty", e.target.value)} disabled={selectedSession.is_posted} className="w-full rounded-2xl bg-white/5 px-3 py-3 text-sm font-extrabold ring-1 ring-white/10 outline-none focus:ring-white/30 disabled:opacity-60" /></div>
-                                              <div><div className="mb-1 text-xs text-white/55">Used</div><input defaultValue={String(row.used_qty ?? 0)} onFocus={(e) => e.currentTarget.select()} onBlur={(e) => saveSessionItem(row, "used_qty", e.target.value)} disabled={selectedSession.is_posted} className="w-full rounded-2xl bg-white/5 px-3 py-3 text-sm font-extrabold ring-1 ring-white/10 outline-none focus:ring-white/30 disabled:opacity-60" /></div>
+                                              <div><div className="mb-1 text-xs text-white/55">Used ({oneItem(row.items)?.unit || "Each"})</div><input defaultValue={String(row.used_qty ?? 0)} onFocus={(e) => e.currentTarget.select()} onBlur={(e) => saveSessionItem(row, "used_qty", e.target.value)} disabled={selectedSession.is_posted} className="w-full rounded-2xl bg-white/5 px-3 py-3 text-sm font-extrabold ring-1 ring-white/10 outline-none focus:ring-white/30 disabled:opacity-60" /></div>
                                               <div className="flex items-end">{savingSessionKey?.startsWith(row.id) ? <Pill tone="neutral">Saving…</Pill> : <Pill tone="neutral">{row.line_type}</Pill>}</div>
                                             </div>
                                             <div className="mt-2"><div className="mb-1 text-xs text-white/55">Notes</div><input defaultValue={row.notes || ""} onBlur={(e) => saveSessionItem(row, "notes", e.target.value)} disabled={selectedSession.is_posted} className="w-full rounded-2xl bg-white/5 px-3 py-3 text-sm ring-1 ring-white/10 outline-none focus:ring-white/30 disabled:opacity-60" placeholder="Case line notes" /></div>

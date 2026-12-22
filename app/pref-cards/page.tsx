@@ -9,11 +9,11 @@ const supabase = createClient(
   process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!
 );
 
-const MAIN_SUPPLY_ID = "a09eb27b-e4a1-449a-8d2e-c45b24d6514f";
+
 const OR_ROOMS = ["OR 1","OR 2","OR 3","OR 4","OR 5","OR 6","OR 7","OR 8"];
 
 type PrefCard = { id: string; surgeon: string; procedure_name: string; specialty: string | null; };
-type CardItem = { id: string; item_id: string; qty: number; item_name?: string; unit?: string | null; };
+type CardItem = { id: string; item_id: string; qty: number; item_name?: string; unit?: string | null; status?: string; };
 type CaseSession = { id: string; session_name: string; pref_card_id: string; or_room: string | null; case_date: string; posted_at: string | null; posted_by: string | null; is_posted: boolean; surgeon?: string; procedure_name?: string; };
 
 const CSS = `
@@ -73,7 +73,12 @@ export default function PrefCardsPage() {
   const [loading, setLoading] = useState(true);
   const [selectedDate, setSelectedDate] = useState(new Date().toISOString().split("T")[0]);
   const [selectedSession, setSelectedSession] = useState<CaseSession | null>(null);
-  const [pullChecked, setPullChecked] = useState<Record<string, boolean>>({});
+  const [actual, setActual] = useState<Record<string, number>>({});
+  const [areaChoice, setAreaChoice] = useState<Record<string,string>>({});
+  const [areas, setAreas] = useState<{id:string;name:string}[]>([]);
+  const [stock,setStock] = useState<{item_id:string;storage_area_id:string;on_hand:number}[]>([]);
+  const [caseLoading,setCaseLoading] = useState(false);
+  const [canScan,setCanScan] = useState(false);
   const [posting, setPosting] = useState(false);
   const [msg, setMsg] = useState<{type:"ok"|"err";text:string}|null>(null);
   const [showAddCase, setShowAddCase] = useState(false);
@@ -87,15 +92,15 @@ export default function PrefCardsPage() {
   const [addItemId, setAddItemId] = useState("");
   const [addQty, setAddQty] = useState(1);
   const [adding, setAdding] = useState(false);
-  const [staffName, setStaffName] = useState("Admin");
 
   useEffect(() => {
     supabase.auth.getSession().then(({data}) => {
-      if(data.session?.user) setStaffName(data.session.user.user_metadata?.full_name || data.session.user.email || "Admin");
+      if(data.session?.user) { setCanScan(data.session.user.email?.toLowerCase()==="hogstud800@gmail.com"); }
     });
     loadCards();
     loadAllItems();
     loadSessions();
+    supabase.from("storage_areas").select("id,name").order("name").then(({data})=>setAreas(data||[]));
   }, []);
 
   async function loadCards() {
@@ -121,14 +126,15 @@ export default function PrefCardsPage() {
   }
 
   async function loadCardItems(cardId: string) {
-    if (cardItems[cardId]) { return; }
-    const { data } = await supabase.from("pref_card_items").select("id,item_id,qty").eq("pref_card_id", cardId);
-    if (!data || data.length === 0) { setCardItems(prev => ({...prev, [cardId]: []})); return; }
+    
+    const { data } = await supabase.from("pref_card_items").select("id,item_id,qty,status").eq("pref_card_id", cardId);
+    if (!data || data.length === 0) { setCardItems(prev => ({...prev, [cardId]: []})); return [] as CardItem[]; }
     const ids = data.map((i:any) => i.item_id);
     const { data: items } = await supabase.from("items").select("id,name,unit").in("id", ids);
     const itemMap = items ? Object.fromEntries(items.map((i:any) => [i.id, i])) : {};
     const enriched = data.map((r:any) => ({...r, item_name: itemMap[r.item_id]?.name ?? "Unknown", unit: itemMap[r.item_id]?.unit ?? null}));
     setCardItems(prev => ({...prev, [cardId]: enriched}));
+    return enriched as CardItem[];
   }
 
   async function loadAllItems() {
@@ -150,7 +156,7 @@ export default function PrefCardsPage() {
 
   async function loadHistoryItems(sessionId: string) {
     if (historyItems[sessionId]) { setExpandedHist(expandedHist===sessionId?null:sessionId); return; }
-    const { data } = await supabase.from("case_pull_session_items").select("item_id,qty_pulled").eq("session_id", sessionId);
+    const { data } = await supabase.from("case_pull_session_items").select("item_id,used_qty,storage_area_id").eq("session_id", sessionId);
     if (data && data.length > 0) {
       const ids = data.map((i:any) => i.item_id);
       const { data: items } = await supabase.from("items").select("id,name,unit").in("id", ids);
@@ -170,6 +176,7 @@ export default function PrefCardsPage() {
         session_name: `${card?.surgeon} — ${card?.procedure_name}`,
         or_room: newOR,
         case_date: newDate,
+        scheduled_for: newDate,
         is_posted: false,
       });
       if (error) throw error;
@@ -182,41 +189,31 @@ export default function PrefCardsPage() {
   }
 
   async function openCase(session: CaseSession) {
-    setSelectedSession(session);
-    await loadCardItems(session.pref_card_id);
-    const items = cardItems[session.pref_card_id] || [];
-    const checked: Record<string,boolean> = {};
-    items.forEach(i => { checked[i.id] = false; });
-    setPullChecked(checked);
+    setSelectedSession(session); setActual({}); setAreaChoice({}); setStock([]); setMsg(null); setCaseLoading(true);
+    try {
+      const items = await loadCardItems(session.pref_card_id);
+      if (items.length) {
+        const {data,error}=await supabase.from("storage_inventory").select("item_id,storage_area_id,on_hand").in("item_id",[...new Set(items.map(i=>i.item_id))]);
+        if(error) throw error;
+        setStock(data||[]);
+      }
+    } catch(e:any){setMsg({type:"err",text:e?.message||"Could not load stock"});}
+    finally{setCaseLoading(false);}
   }
 
   async function postPull() {
-    if (!selectedSession) return;
-    await loadCardItems(selectedSession.pref_card_id);
-    const items = (cardItems[selectedSession.pref_card_id] || []).filter(i => pullChecked[i.id]);
-    if (!items.length) { setMsg({type:"err",text:"Check at least one item."}); return; }
-    if (!confirm(`Mark ${items.length} item${items.length>1?"s":""} as used and deduct from inventory?`)) return;
+    if (!selectedSession || posting || caseLoading) return;
+    const items=(cardItems[selectedSession.pref_card_id]||[]).filter(i=>actual[i.id]>0);
+    if (!items.length || items.some(i=>!areaChoice[i.id] || !Number.isInteger(actual[i.id]))) {setMsg({type:"err",text:"Enter whole quantities and choose the actual storage area for each used item."}); return;}
+    if (!confirm("Deduct only the actual quantities entered, in the inventory units shown? Do not count unopened returns or supplies already deducted elsewhere.")) return;
     setPosting(true);
     try {
-      await supabase.from("case_pull_sessions").update({
-        is_posted: true,
-        posted_at: new Date().toISOString(),
-        posted_by: staffName,
-      }).eq("id", selectedSession.id);
-
-      for (const item of items) {
-        await supabase.from("case_pull_session_items").insert({ session_id: selectedSession.id, item_id: item.item_id, qty_pulled: item.qty });
-        await supabase.rpc("use_stock", { p_item_id: item.item_id, p_area_id: MAIN_SUPPLY_ID, p_qty: item.qty });
-        await supabase.from("audit_log").insert({ staff_name: staffName, action: "CASE_PULL", area_name: selectedSession.or_room || "Main Sterile Supply", details: `Card=${selectedSession.surgeon} Procedure=${selectedSession.procedure_name} OR=${selectedSession.or_room} Item=${item.item_name} Qty=${item.qty}` });
-      }
-
-      setMsg({type:"ok",text:`✅ Done! ${items.length} items deducted from inventory.`});
-      setSelectedSession(null);
-      setPullChecked({});
-      await loadSessions();
-    } catch(e:any) { setMsg({type:"err",text:e?.message??"Failed"}); }
-    setPosting(false);
-    setTimeout(()=>setMsg(null),4000);
+      const {data,error}=await supabase.rpc("post_case_inventory",{p_session_id:selectedSession.id,p_lines:items.map(i=>({card_line_id:i.id,area_id:areaChoice[i.id],qty:actual[i.id],unit:i.unit??null}))});
+      if(error) throw error;
+      setMsg({type:"ok",text:data==="already_posted"?"This case was already posted. No additional deduction.":"Actual usage posted. Inventory and enabled auto-reorder updated."});
+      setSelectedSession(null); setActual({}); setAreaChoice({}); await loadSessions();
+    } catch(e:any){setMsg({type:"err",text:e?.message||"Could not post usage. No partial deduction was saved."});}
+    finally{setPosting(false);}
   }
 
   async function deleteCase(id: string) {
@@ -258,7 +255,7 @@ export default function PrefCardsPage() {
         <div className="header">
           <div className="header-top">
             <div className="header-title">🩺 Pref Cards</div>
-            <button onClick={() => router.push("/")} className="back-btn">← Home</button>
+            <div style={{display:"flex",gap:8}}>{canScan && <button onClick={()=>router.push("/admin/pref-card-scan")} className="btn btn-ac btn-sm">📷 Scan Card</button>}<button onClick={() => router.push("/")} className="back-btn">← Home</button></div>
           </div>
           <div className="tabs">
             {(["Schedule","Cards","History"] as const).map(tab => (
@@ -363,7 +360,7 @@ export default function PrefCardsPage() {
                   {expandedHist===h.id && historyItems[h.id] && (
                     <div style={{marginTop:10,borderTop:"1px solid #1e3a5f",paddingTop:10}}>
                       {historyItems[h.id].map((item,i)=>(
-                        <div key={i} style={{fontSize:12,color:"#94a3b8",padding:"3px 0"}}>• {item.name} × {item.qty_pulled} {item.unit||"Each"}</div>
+                        <div key={i} style={{fontSize:12,color:"#94a3b8",padding:"3px 0"}}>• {item.name} × {item.used_qty} {item.unit||"Each"}</div>
                       ))}
                     </div>
                   )}
@@ -376,26 +373,24 @@ export default function PrefCardsPage() {
 
       {/* Use Items Modal */}
       {selectedSession && (
-        <div className="modal-overlay" onClick={()=>setSelectedSession(null)}>
+        <div className="modal-overlay" onClick={()=>{if(!posting)setSelectedSession(null);}}>
           <div className="modal" onClick={e=>e.stopPropagation()}>
             <div className="modal-title">{selectedSession.or_room} — {selectedSession.surgeon}</div>
-            <div className="modal-sub">{selectedSession.procedure_name} · Check items that were used</div>
+            <div className="modal-sub">{selectedSession.procedure_name} · Enter actual inventory units used. Leave unopened/returned items at zero. Never deduct pack contents separately if already counted in a pack.</div>
             {msg && <div className={msg.type==="ok"?"ok-msg":"err-msg"}>{msg.text}</div>}
-            {(cardItems[selectedSession.pref_card_id]||[]).map(item=>(
-              <div key={item.id} className="item-row">
-                <input type="checkbox" checked={pullChecked[item.id]??false} onChange={e=>setPullChecked(p=>({...p,[item.id]:e.target.checked}))} style={{width:22,height:22,cursor:"pointer",flexShrink:0}} />
-                <div style={{flex:1,opacity:pullChecked[item.id]?1:0.5}}>
-                  <div className="item-name">{item.item_name}</div>
-                  <div style={{fontSize:11,color:"#64748b"}}>Qty: {item.qty} · {item.unit||"Each"}</div>
-                </div>
+            {caseLoading ? <p>Loading current stock…</p> : (cardItems[selectedSession.pref_card_id]||[]).map(item=>(
+              <div key={item.id} className="item-row" style={{display:"block"}}>
+                <div className="item-name">{item.item_name}</div>
+                <div style={{fontSize:12,color:"#94a3b8",marginBottom:8}}>Card: {item.qty} · {item.status||"OPEN"} · Inventory unit: <strong>{item.unit||"Each"}</strong></div>
+                <label>Actually used ({item.unit||"Each"}) <input aria-label={"Actual used "+item.item_name} className="inp" type="number" min={0} step={1} disabled={posting} value={actual[item.id]||0} onChange={e=>setActual(p=>({...p,[item.id]:Math.max(0,Number(e.target.value)||0)}))}/></label>
+                {(actual[item.id]||0)>0 && <select aria-label={"Storage area for "+item.item_name} className="inp" value={areaChoice[item.id]||""} disabled={posting} onChange={e=>setAreaChoice(p=>({...p,[item.id]:e.target.value}))}>
+                  <option value="">Choose where it was taken from</option>{stock.filter(r=>r.item_id===item.item_id).map(r=><option key={r.storage_area_id} value={r.storage_area_id}>{areas.find(a=>a.id===r.storage_area_id)?.name||r.storage_area_id} — {r.on_hand} {item.unit||"Each"} available</option>)}
+                </select>}
               </div>
             ))}
-            {(cardItems[selectedSession.pref_card_id]||[]).length === 0 && (
-              <div style={{textAlign:"center",padding:20,color:"#334155"}}>No items on this card yet. Go to Cards tab to add items.</div>
-            )}
             <div style={{display:"flex",gap:8,marginTop:16}}>
-              <button onClick={postPull} disabled={posting||!Object.values(pullChecked).some(Boolean)} className="btn btn-green" style={{flex:1,padding:14,fontSize:14}}>
-                {posting?"Processing…":`✅ Used (${Object.values(pullChecked).filter(Boolean).length} items)`}
+              <button onClick={postPull} disabled={posting||caseLoading||!Object.values(actual).some(q=>q>0)} className="btn btn-green" style={{flex:1,padding:14,fontSize:14}}>
+                {posting?"Processing…":`Post actual use (${Object.values(actual).filter(q=>q>0).length} items)`}
               </button>
               <button onClick={()=>setSelectedSession(null)} className="btn btn-gh">Cancel</button>
             </div>

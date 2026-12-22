@@ -2,7 +2,7 @@
 
 import Image from "next/image";
 import Link from "next/link";
-import { useMemo, useState } from "react";
+import { useMemo, useState, useRef, useEffect } from "react";
 import { supabase } from "@/lib/supabaseClient";
 
 type ScanLine = {
@@ -68,6 +68,16 @@ async function compressImage(file: File): Promise<string> {
 }
 
 export default function PreferenceCardScannerPage() {
+  const [noPatientInfo,setNoPatientInfo]=useState(false);
+  const [catalog,setCatalog]=useState<NonNullable<ScanLine["match"]>[]>([]);
+  const [searches,setSearches]=useState<Record<string,string>>({});
+  const videoRef=useRef<HTMLVideoElement>(null);
+  const streamRef=useRef<MediaStream|null>(null);
+  const [cameraOn,setCameraOn]=useState(false);
+  useEffect(()=>()=>{streamRef.current?.getTracks().forEach(t=>t.stop());},[]);
+  async function startCamera(){try{const stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:{ideal:"environment"}},audio:false}); streamRef.current=stream; setCameraOn(true); if(videoRef.current){videoRef.current.srcObject=stream; await videoRef.current.play();}}catch{streamRef.current?.getTracks().forEach(t=>t.stop());setCameraOn(false);setMessage("Live camera unavailable. Use Take a photo instead.");}}
+  function stopCamera(){streamRef.current?.getTracks().forEach(t=>t.stop());streamRef.current=null;setCameraOn(false);}
+  function captureFrame(){const video=videoRef.current;if(!video?.videoWidth||photos.length>=MAX_PAGES)return;const canvas=document.createElement("canvas");const scale=Math.min(1,1600/Math.max(video.videoWidth,video.videoHeight));canvas.width=Math.round(video.videoWidth*scale);canvas.height=Math.round(video.videoHeight*scale);const ctx=canvas.getContext("2d");if(!ctx)return;ctx.drawImage(video,0,0,canvas.width,canvas.height);setPhotos(p=>[...p,{id:crypto.randomUUID(),name:"Camera capture",dataUrl:canvas.toDataURL("image/jpeg",0.76)}]);if(photos.length+1>=MAX_PAGES)stopCamera();}
   const [photos, setPhotos] = useState<Photo[]>([]);
   const [draft, setDraft] = useState<ScanDraft | null>(null);
   const [scanning, setScanning] = useState(false);
@@ -88,6 +98,7 @@ export default function PreferenceCardScannerPage() {
   async function addFiles(files: FileList | null) {
     if (!files?.length) return;
     setMessage(null);
+    setNoPatientInfo(false);
     const available = MAX_PAGES - photos.length;
     if (available <= 0) return setMessage("You can scan up to three pages at a time.");
     try {
@@ -105,7 +116,8 @@ export default function PreferenceCardScannerPage() {
   }
 
   async function scan() {
-    if (!photos.length || scanning) return;
+    if (!photos.length || scanning || !noPatientInfo) return;
+    stopCamera();
     setScanning(true);
     setMessage(null);
     setDraft(null);
@@ -119,15 +131,16 @@ export default function PreferenceCardScannerPage() {
           "Content-Type": "application/json",
           Authorization: "Bearer " + data.session.access_token,
         },
-        body: JSON.stringify({ images: photos.map(photo => photo.dataUrl) }),
+        body: JSON.stringify({ images: photos.map(photo => photo.dataUrl),no_patient_information:noPatientInfo }),
       });
       const result = await response.json().catch(() => null);
       if (!response.ok || !result?.ok) throw new Error(result?.error || "The card could not be read.");
+      setCatalog(result.catalog||[]);
       setDraft({
         ...result.draft,
-        items: result.draft.items.map((line: ScanLine) => ({ ...line, included: Boolean(line.match) })),
+        items: result.draft.items.map((line: ScanLine) => ({ ...line, included: false })),
       });
-      setMessage("Draft ready. Review every yellow and red line before saving.");
+      setMessage("Draft ready. Confirm each correct inventory match and quantity before including it.");
     } catch (error: unknown) {
       setMessage(error instanceof Error ? error.message : "Scan failed");
     } finally {
@@ -150,6 +163,8 @@ export default function PreferenceCardScannerPage() {
 
     const selected = draft.items.filter(line => line.match && line.included !== false);
     if (!selected.length) return setMessage("Select at least one matched inventory item.");
+    if(selected.some(line=>!Number.isInteger(line.qty)||line.qty<0)) return setMessage("Use whole, nonnegative quantities.");
+    if(draft.items.some(line=>!line.included) && !window.confirm("Some lines are excluded or unconfirmed. They will not be on the saved card. Continue only if intentional.")) return;
     if (!window.confirm("Create this preference card with " + selected.length + " matched items? Inventory counts will not change.")) return;
 
     setSaving(true);
@@ -185,6 +200,7 @@ export default function PreferenceCardScannerPage() {
       if (lineError) throw lineError;
       setMessage("Preference card created successfully. Inventory counts were not changed.");
       setPhotos([]);
+      setNoPatientInfo(false);
       setDraft(null);
     } catch (error: unknown) {
       if (createdCardId) await supabase.from("pref_cards").delete().eq("id", createdCardId);
@@ -205,7 +221,7 @@ export default function PreferenceCardScannerPage() {
     <main className="min-h-screen bg-[#07101e] px-4 py-5 text-white md:py-8">
       <div className="mx-auto max-w-5xl">
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <Link href="/admin" className="rounded-2xl bg-white/5 px-4 py-2.5 text-sm font-bold ring-1 ring-white/10">← AI Admin</Link>
+          <Link href="/pref-cards" className="rounded-2xl bg-white/5 px-4 py-2.5 text-sm font-bold ring-1 ring-white/10">← Preference Cards</Link>
           <span className="rounded-full bg-emerald-400/10 px-3 py-1.5 text-[10px] font-black tracking-widest text-emerald-200 ring-1 ring-emerald-300/20">DRAFT-ONLY MODE</span>
         </div>
 
@@ -225,6 +241,7 @@ export default function PreferenceCardScannerPage() {
             <h2 className="text-xl font-black">1. Add clear photos</h2>
             <p className="mt-1 text-sm text-white/45">Lay each page flat, avoid glare, and include the entire page. Up to three pages.</p>
 
+            <div className="mt-4 rounded-2xl border border-white/10 p-3"><button type="button" className="rounded-xl bg-blue-600 px-4 py-3 font-bold" onClick={()=>cameraOn?stopCamera():void startCamera()}>{cameraOn?"Stop live camera":"Open live camera"}</button><video ref={videoRef} muted playsInline autoPlay className={cameraOn?"mt-3 w-full max-h-96 object-contain":"hidden"}/>{cameraOn&&<button type="button" disabled={photos.length>=MAX_PAGES} onClick={()=>{captureFrame();setNoPatientInfo(false);}} className="mt-3 rounded-xl bg-cyan-300 text-slate-950 px-4 py-3 font-bold">Capture this page</button>}<p className="mt-2 text-xs text-white/60">Live preview stays on your device. Capture clear still pages to read with AI.</p></div>
             <div className="mt-5 grid gap-3 sm:grid-cols-2">
               <label className="cursor-pointer rounded-3xl border border-dashed border-cyan-300/30 bg-cyan-300/[0.06] p-6 text-center transition hover:bg-cyan-300/[0.1]">
                 <span className="block text-3xl">📸</span>
@@ -254,9 +271,10 @@ export default function PreferenceCardScannerPage() {
               </div>
             ) : null}
 
+            <label className="mt-4 flex gap-3 items-start text-sm"><input type="checkbox" checked={noPatientInfo} onChange={e=>setNoPatientInfo(e.target.checked)} className="h-5 w-5"/> I confirm these are generic preference cards without patient names, labels or identifying information. Captured photos are sent to the AI provider for reading.</label>
             <button
               type="button"
-              disabled={!photos.length || scanning}
+              disabled={!photos.length || scanning || !noPatientInfo}
               onClick={() => void scan()}
               className="mt-5 w-full rounded-2xl bg-cyan-300 px-5 py-4 text-sm font-black text-slate-950 transition hover:bg-cyan-200 disabled:cursor-not-allowed disabled:opacity-40"
             >
@@ -333,17 +351,18 @@ export default function PreferenceCardScannerPage() {
                         <div className="mt-3 rounded-2xl bg-black/25 p-3 ring-1 ring-white/10">
                           <div className="text-[10px] font-black tracking-widest text-cyan-200/60">INVENTORY MATCH</div>
                           <div className="mt-1 text-sm font-black text-cyan-100">{line.match.name}</div>
-                          <div className="mt-1 text-xs text-white/40">{line.match.reference_number || "No reference"} · {line.match.vendor || "No vendor"} · {line.score}% confidence</div>
+                          <div className="mt-1 text-xs text-white/40">{line.match.reference_number || "No reference"} · {line.match.vendor || "No vendor"} · Inventory unit: {line.match.unit||"Each"}</div>
                         </div>
                       ) : (
                         <div className="mt-3 rounded-2xl bg-rose-950/30 p-3 text-xs leading-5 text-rose-100/70 ring-1 ring-rose-300/15">
-                          This line will not be saved. Add or correct the inventory item first, then scan again.
+                          Search for the correct existing inventory item below, or leave this line excluded.
                         </div>
                       )}
 
+                      <div className="mt-3"><label className="text-xs text-white/65">Find or correct inventory match<input value={searches[line.row_id]||""} onChange={e=>setSearches(p=>({...p,[line.row_id]:e.target.value}))} placeholder="Search name or reference #" className="mt-1 w-full rounded-xl border border-white/10 bg-black/30 px-3 py-2"/></label>{(searches[line.row_id]||"").trim() && <div className="max-h-48 overflow-auto">{catalog.filter(i=>[i.name,i.reference_number,i.vendor].some(v=>(v||"").toLowerCase().includes(searches[line.row_id].toLowerCase()))).slice(0,20).map(i=><button key={i.id} type="button" onClick={()=>{updateLine(line.row_id,{match:i,confidence:"medium",included:false});setSearches(p=>({...p,[line.row_id]:""}));}} className="block w-full text-left border-b border-white/10 p-2 text-sm">{i.name} · {i.reference_number||"No ref"} · {i.unit||"Each"}</button>)}</div>}</div>
                       <div className="mt-3 grid grid-cols-2 gap-2 sm:grid-cols-3">
-                        <label className="text-[10px] font-bold text-white/40">QUANTITY
-                          <input type="number" min="0" step="0.01" value={line.qty} onChange={event => updateLine(line.row_id, { qty: Math.max(0, Number(event.target.value) || 0) })} className="mt-1 w-full rounded-xl border border-white/10 bg-black/30 px-3 py-2 text-sm text-white" />
+                        <label className="text-[10px] font-bold text-white/40">PLANNED QTY ({line.match?.unit||"verify unit"})
+                          <input type="number" min="0" step="1" value={line.qty} onChange={event => updateLine(line.row_id, { qty: Math.max(0, Number(event.target.value) || 0) })} className="mt-1 w-full rounded-xl border border-white/10 bg-black/30 px-3 py-2 text-sm text-white" />
                         </label>
                         <label className="text-[10px] font-bold text-white/40">TYPE
                           <select value={line.status} onChange={event => updateLine(line.row_id, { status: event.target.value as ScanLine["status"] })} className="mt-1 w-full rounded-xl border border-white/10 bg-black/30 px-3 py-2 text-sm text-white">
