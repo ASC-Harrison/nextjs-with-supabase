@@ -7,7 +7,7 @@ export type ReorderOrder = {
   item_id: string | null; reference_number: string | null; status: string; unit: string | null;
   qty_requested: number | null; qty_actual_ordered: number | null; qty_actual_received: number | null;
 };
-export type ReorderMeta = { id: string; price: number | null; units_per_box: number | null };
+export type ReorderMeta = { id: string; price: number | null; units_per_box: number | null; purchase_unit?:string|null };
 const closed = new Set(["RECEIVED", "CANCELLED", "CANCELED", "COMPLETED"]);
 function unit(value: string | null) {
   const v = (value || "").trim().toLowerCase();
@@ -27,8 +27,9 @@ export function buildReorderPlan(items: ReorderItem[], orders: ReorderOrder[], m
     const mismatch = active.some(order => !unit(item.unit) || unit(order.unit) !== unit(item.unit));
     const openQty = active.reduce((sum, order) => sum + Math.max(0, Number(order.qty_actual_ordered ?? order.qty_requested ?? 0) - Number(order.qty_actual_received ?? 0)), 0);
     const shortage = onHand === null ? null : Math.max(0, par - onHand);
-    const suggested = shortage === null || mismatch || par <= 0 || !unit(item.unit) ? null : Math.ceil(Math.max(0, shortage - openQty));
     const info = meta.get(item.item_id);
+    const pack = info?.purchase_unit==='BX' && unit(item.unit)==='each' && Number(info.units_per_box)>1 ? Number(info.units_per_box) : 1;
+    const suggested = shortage === null || mismatch || par <= 0 || !unit(item.unit) ? null : Math.ceil(Math.max(0, shortage - openQty)/pack)*pack;
     // Existing prices have a package basis that is not independently verified.
     const price = Number(info?.price || 0);
     const blockers: string[] = [];
@@ -47,7 +48,7 @@ export function buildReorderPlan(items: ReorderItem[], orders: ReorderOrder[], m
       possible_duplicate: active.length > 0,
       saved_price: price > 0 ? price : null,
       blockers,
-      reason: onHand === null ? "Count this item before planning." : par <= 0 ? "A stock target is needed before calculating an order." : mismatch ? "An open order uses different or unknown units; quantity calculation paused." : `${onHand} on hand + ${openQty} already requested, against a PAR target of ${par}.`,
+      reason: onHand === null ? "Count this item before planning." : par <= 0 ? "A stock target is needed before calculating an order." : mismatch ? "An open order uses different or unknown units; quantity calculation paused." : `${onHand} on hand + ${openQty} already requested, against a PAR target of ${par}.${pack>1 && suggested!==null ? ` Suggested purchase: ${suggested/pack} BX (${pack} EA/box).`:""}`,
     };
   }).sort((a, b) => {
     const priority = ["OUT OF STOCK", "LOW STOCK", "BELOW PAR", "CHECK DATA", "AT TARGET"];

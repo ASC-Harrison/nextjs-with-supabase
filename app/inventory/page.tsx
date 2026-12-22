@@ -14,7 +14,7 @@ type LookupMode = "BARCODE" | "REF" | "NAME";
 type Area = { id: string; name: string };
 type Item = { id: string; name: string; barcode: string; reference_number?: string | null; order_status?: string | null; backordered?: boolean | null; };
 type AuditEvent = { id: string; ts: string; staff: string; action: "SCAN"|"LOOKUP_FOUND"|"LOOKUP_NOT_FOUND"|"ADD_ITEM"|"SUBMIT_TX"|"UNDO_TX"|"CHANGE_LOCATION"|"LOCK"|"UNLOCK"|"MAIN_OVERRIDE_ON"|"MAIN_OVERRIDE_OFF"|"SCANNER_OPEN"|"SCANNER_CLOSE"|"TOTALS_SET"|"TOTALS_ADJUST"|"AREA_LIST_LOAD"|"AREA_LIST_TOGGLE"|"AREA_ROW_EDIT_OPEN"|"AREA_ROW_EDIT_SAVE"|"ITEM_INACTIVE"|"ITEM_RESTORED"|"ITEM_STATUS_SAVE"; details?: string; };
-type BuildingTotalRow = { item_id: string; item_number?: string | null; name: string; reference_number: string | null; vendor: string | null; category: string | null; total_on_hand: number | null; par_level: number | null; low_level: number | null; unit: string | null; notes: string | null; is_active: boolean | null; order_status?: string | null; backordered?: boolean | null; supply_source?: string | null; price?: number | null; expiration_date?: string | null; alert_note?: string | null; ordered_at?: string | null; open_order_id?: string | null; open_order_qty?: number | null; open_order_received?: number | null; open_order_requested_by?: string | null; };
+type BuildingTotalRow = { purchase_pack_size?: number|null; item_id: string; item_number?: string | null; name: string; reference_number: string | null; vendor: string | null; category: string | null; total_on_hand: number | null; par_level: number | null; low_level: number | null; unit: string | null; notes: string | null; is_active: boolean | null; order_status?: string | null; backordered?: boolean | null; supply_source?: string | null; price?: number | null; expiration_date?: string | null; alert_note?: string | null; ordered_at?: string | null; open_order_id?: string | null; open_order_qty?: number | null; open_order_received?: number | null; open_order_requested_by?: string | null; };
 type AreaInvRow = { storage_area_id: string; storage_area_name: string; item_id: string; item_name: string; on_hand: number | null; par_level: number | null; low_level: number | null; unit: string | null; vendor: string | null; category: string | null; reference_number: string | null; notes: string | null; order_status?: string | null; backordered?: boolean | null; };
 type LastTx = { storage_area_id: string; from_area_id?: string; from_area_name?: string; mode: Mode; item_id: string; qty: number; mainOverride: boolean; item_name?: string; area_name?: string; ts: string; };
 type OrderStatusRow = { id: string; qty_ordered: number; qty_received: number; status: "ORDERED"|"BACKORDER"|"PARTIAL"|"RECEIVED"|"CANCELLED"; notes: string | null; purchase_orders?: { id?: string|null; po_number?: string|null; vendor?: string|null; status?: string|null; expected_date?: string|null; order_date?: string|null; notes?: string|null; }|null; };
@@ -298,7 +298,7 @@ function ModeBtn({active,danger,onClick,children}:{active:boolean;danger?:boolea
 function QtyBtn({onClick,children}:{onClick:()=>void;children:React.ReactNode}){return <button type="button" onClick={(e)=>{e.preventDefault();e.stopPropagation();onClick();}} className="qty-btn">{children}</button>;}
 
 function ScanReorderSwitch({ itemId, unit, isActive }: { itemId: string; unit: string | null; isActive: boolean | null }) {
-  const [data,setData]=useState<{enabled:boolean;eligible:boolean;low:number|null;par:number|null}|null>(null);
+  const [data,setData]=useState<{enabled:boolean;eligible:boolean;low:number|null;par:number|null;purchase_pack_size?:number|null}|null>(null);
   const [busy,setBusy]=useState(false);
   const [message,setMessage]=useState("");
   const [loadAttempt,setLoadAttempt]=useState(0);
@@ -349,8 +349,8 @@ function ScanReorderSwitch({ itemId, unit, isActive }: { itemId: string; unit: s
         onChange={e=>void toggle(e.target.checked)}/>
       <span>Auto-add to Order List {busy?" · Saving…":data?.enabled?" · ON":data?" · OFF":""}</span>
     </label>
-    <p style={{fontSize:12,color:"var(--text2)"}}>Enable only when the item is counted and purchased in the same unit (BX or EA). Future Use transactions at or below the saved building-wide Low add a draft up to PAR unless an order or draft already exists. Nothing is sent automatically.</p>
-    {data && <p style={{fontSize:12,color:"var(--text2)"}}>Saved Low: {data.low??"Not set"}{data.low!==null&&countUnit?` ${countUnit}`:""} · Saved PAR: {data.par??"Not set"}{data.par!==null&&countUnit?` ${countUnit}`:""}</p>}
+    <p style={{fontSize:12,color:"var(--text2)"}}>Items counted individually and purchased by box are supported when the saved purchasing box size is configured. Future Use transactions at or below the saved building-wide Low add a draft up to PAR unless an order or draft already exists. Nothing is sent automatically.</p>
+    {data && <p style={{fontSize:12,color:"var(--text2)"}}>{data.purchase_pack_size ? `Count EA · Order BX (${data.purchase_pack_size} EA/BX) · ` : ""}Saved Low: {data.low??"Not set"}{data.low!==null&&countUnit?` ${countUnit}`:""} · Saved PAR: {data.par??"Not set"}{data.par!==null&&countUnit?` ${countUnit}`:""}</p>}
     {!data && !loadError && <p role="status">Loading auto-reorder setting…</p>}
     {loadError && <div role="alert" style={{color:"#fca5a5"}}>{loadError} <button type="button" className="btn" onClick={()=>setLoadAttempt(n=>n+1)}>Retry</button></div>}
     {invalidReason && <p role="status" style={{fontSize:12,color:"#fbbf24"}}>{invalidReason}</p>}
@@ -1338,7 +1338,7 @@ export default function InventoryPage() {
                 placeholder="Sent with this order only — it will not stay on the inventory item…"
               />
             </div>
-            <label className="f-lbl" style={{marginTop:10}}>Quantity to order ({totalsEditRow.unit||"units"}) — required</label>
+            <label className="f-lbl" style={{marginTop:10}}>Quantity to order ({totalsEditRow.purchase_pack_size ? "BX" : totalsEditRow.unit||"units"}) — required</label>
             <div className="fx mt2">
               <input value={quickOrderQty} onChange={(e)=>setQuickOrderQty(e.target.value.replace(/\D/g,""))} inputMode="numeric" className="inp" placeholder="Qty to order" style={{flex:1,fontSize:16,fontWeight:800,textAlign:"center"}} />
               <button
@@ -1348,7 +1348,7 @@ export default function InventoryPage() {
                   if(q===null||q<=0){alert("Enter a quantity to order.");return;}
                   const notedQty=quantityMentionInNote(quickOrderNote);
                   if(notedQty!==null&&notedQty!==q){alert(`The Quantity box says ${q} ${totalsEditRow.unit||"units"}, but your note says ${notedQty} cases/boxes. Change the Quantity box so they match before sending.`);return;}
-                  setOrderReqItems((current)=>({...current,[totalsEditRow.item_id]:q}));
+                  setOrderReqItems((current)=>({...current,[totalsEditRow.item_id]:q*(totalsEditRow.purchase_pack_size||1)}));
                   setOrderReqNotes((current)=>({...current,[totalsEditRow.item_id]:quickOrderNote.trim()}));
                   setQuickOrderQty("");
                   setQuickOrderNote("");
@@ -1561,7 +1561,7 @@ export default function InventoryPage() {
                           <input type="checkbox" checked={checked} onChange={(e)=>{
                             const next={...orderReqItems};
                             if(e.target.checked) {
-                              next[r.item_id]=1;
+                              next[r.item_id]=r.purchase_pack_size||1;
                             } else {
                               delete next[r.item_id];
                               const nextNotes={...orderReqNotes};
@@ -1595,8 +1595,8 @@ export default function InventoryPage() {
                         {checked && (
                           <div style={{display:"flex",flexDirection:"column",gap:8,marginTop:10,paddingLeft:26}}>
                             <div style={{display:"flex",alignItems:"center",gap:8}}>
-                              <label style={{fontSize:11,color:"var(--text3)",fontWeight:700,flexShrink:0}}>QTY TO ORDER:</label>
-                              <input type="number" min={1} value={qty} onChange={(e)=>setOrderReqItems({...orderReqItems,[r.item_id]:e.target.value.replace(/\D/g,"")})} className="inp" style={{width:80,textAlign:"center",padding:"6px 8px",fontSize:14,fontWeight:800}} />
+                              <label style={{fontSize:11,color:"var(--text3)",fontWeight:700,flexShrink:0}}>QTY TO ORDER {r.purchase_pack_size ? `(BX · ${r.purchase_pack_size} EA/box)` : `(${r.unit||"units"})`}:</label>
+                              <input type="number" min={1} value={r.purchase_pack_size && qty!=="" ? Number(qty)/r.purchase_pack_size : qty} onChange={(e)=>setOrderReqItems({...orderReqItems,[r.item_id]:e.target.value===""?"":String(Number(e.target.value)*(r.purchase_pack_size||1))})} className="inp" style={{width:80,textAlign:"center",padding:"6px 8px",fontSize:14,fontWeight:800}} />
                             </div>
                             <textarea
                               value={orderReqNotes[r.item_id]||""}
@@ -1636,7 +1636,8 @@ export default function InventoryPage() {
                           const requestedQty=Number(synced.items[row.item_id]);
                           if(!Number.isInteger(requestedQty)||requestedQty<=0){alert(`Enter a quantity for ${row.name}.`);return;}
                           const notedQty=quantityMentionInNote(synced.notes[row.item_id]||"");
-                          if(notedQty!==null&&notedQty!==requestedQty){alert(`${row.name}: the quantity and note do not match. Please correct them before sending.`);return;}
+                          if(row.purchase_pack_size && requestedQty%row.purchase_pack_size!==0){alert(`${row.name}: order whole boxes only.`);return;}
+                          if(notedQty!==null&&notedQty!==requestedQty/(row.purchase_pack_size||1)){alert(`${row.name}: the quantity and note do not match. Please correct them before sending.`);return;}
                         }
                         const selectedItems=selectedRows.map(r=>({name:r.name,item_id:r.item_id,reference_number:r.reference_number||null,vendor:r.vendor||null,unit:r.unit||null,qty:Number(synced.items[r.item_id]),alert_note:r.alert_note||r.notes||null,request_note:synced.notes[r.item_id]?.trim()||null}));
                         const res=await fetch("/api/order-request",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({items:selectedItems,requested_by:(staffName||"").trim()||"Staff"})});

@@ -82,6 +82,7 @@ export async function POST(req: Request) {
 
     // Build confirm buttons for each item
     const rows = items.map((item, i) => {
+      const pack=Number(savedOrders?.[i]?.purchase_pack_size)||1;
       const orderId = savedOrders?.[i]?.id ?? "";
       const confirmUrl = `${APP_URL}/api/orders/confirm?id=${orderId}&by=Kaya`;
       const backorderUrl = `${APP_URL}/api/orders/confirm?id=${orderId}&by=Kaya&status=BACKORDERED`;
@@ -94,8 +95,8 @@ export async function POST(req: Request) {
           </td>
           <td style="padding:12px 14px;font-size:13px;color:#475569;">${item.reference_number || "—"}</td>
           <td style="padding:12px 14px;font-size:13px;color:#475569;">${item.vendor || "—"}</td>
-          <td style="padding:12px 14px;font-size:13px;color:#475569;text-align:center;">${item.unit || "—"}</td>
-          <td style="padding:12px 14px;font-size:14px;color:#2563eb;font-weight:800;text-align:center;">${item.qty}</td>
+          <td style="padding:12px 14px;font-size:13px;color:#475569;text-align:center;">${pack>1?`BX (${pack} EA/box)`:item.unit || "—"}</td>
+          <td style="padding:12px 14px;font-size:14px;color:#2563eb;font-weight:800;text-align:center;">${pack>1?`${item.qty/pack} BX (${item.qty} EA)`:item.qty}</td>
           <td style="padding:12px 14px;text-align:center;">
             <a href="${confirmUrl}" style="background:#10b981;color:#fff;padding:6px 14px;border-radius:6px;font-size:12px;font-weight:700;text-decoration:none;display:inline-block;margin-bottom:6px;">✅ Ordered</a><br/>
             <a href="${backorderUrl}" style="background:#ef4444;color:#fff;padding:6px 14px;border-radius:6px;font-size:12px;font-weight:700;text-decoration:none;display:inline-block;">🔴 Backordered</a>
@@ -162,7 +163,7 @@ export async function POST(req: Request) {
       text: [
         `Supply Order Request — ${items.length} item${items.length > 1 ? "s" : ""}`,
         `Requested by: ${requested_by || "Staff"}`,
-        ...items.map(item => `- ${item.name} | Qty ${item.qty}${cleanOrderNote(item.alert_note) ? ` | ITEM/BOX INFO: ${cleanOrderNote(item.alert_note)}` : ""}${cleanOrderNote(item.request_note) ? ` | ORDER NOTE: ${cleanOrderNote(item.request_note)}` : ""}`),
+        ...items.map((item,i) => `- ${item.name} | Qty ${savedOrders?.[i]?.purchase_pack_size?`${item.qty/savedOrders[i].purchase_pack_size} BX (${item.qty} EA)`:item.qty}${cleanOrderNote(item.alert_note) ? ` | ITEM/BOX INFO: ${cleanOrderNote(item.alert_note)}` : ""}${cleanOrderNote(item.request_note) ? ` | ORDER NOTE: ${cleanOrderNote(item.request_note)}` : ""}`),
       ].join("\n"),
       html,
     });

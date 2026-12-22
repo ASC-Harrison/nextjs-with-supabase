@@ -76,7 +76,7 @@ export async function POST(req: Request) {
       status: isBackorder ? "BACKORDERED" : "ORDERED",
       confirmed_by: by,
       confirmed_at: new Date().toISOString(),
-      ordered_unit_price: orderedPrice,
+      ordered_unit_price: orderedPrice===null?null:orderedPrice/(order.purchase_pack_size||1),
     };
 
     if (order.notes || order.item_note) {
@@ -85,7 +85,7 @@ export async function POST(req: Request) {
     }
 
     if (qtyActual && Number(qtyActual) > 0) {
-      update.qty_actual_ordered = Number(qtyActual);
+      update.qty_actual_ordered = Number(qtyActual)*(order.purchase_pack_size||1);
     }
     if (expectedDelivery) {
       update.expected_delivery_date = expectedDelivery;
@@ -101,7 +101,7 @@ export async function POST(req: Request) {
       await supabase.from("items").update({ backordered: true, order_status: "BACKORDER" }).eq("name", order.item_name);
     }
 
-    return new Response(successPage(order.item_name, Number(qtyActual) || order.qty_requested, order.unit, by, isBackorder), {
+    return new Response(successPage(order.item_name, Number(qtyActual) || order.qty_requested/(order.purchase_pack_size||1), order.purchase_pack_size?"BX":order.unit, by, isBackorder), {
       headers: { "Content-Type": "text/html" },
     });
 
@@ -120,6 +120,7 @@ function escapeHtml(value: unknown) {
 }
 
 function confirmFormPage(order: any, by: string) {
+  const pack=Number(order.purchase_pack_size)||1;
   const appUrl = "https://nextjs-with-supabase-gamma-rosy.vercel.app";
   return `
     <html>
@@ -134,7 +135,7 @@ function confirmFormPage(order: any, by: string) {
             <div style='font-size:15px;font-weight:800;color:#f0f6ff;margin-bottom:6px'>${order.item_name}</div>
             <div style='font-size:12px;color:#64748b;line-height:1.6'>
               Ref: ${order.reference_number || "—"} · Vendor: ${order.vendor || "—"}<br/>
-              Requested qty: <strong style='color:#f0f6ff'>${order.qty_requested} ${order.unit || ""}</strong>
+              Requested qty: <strong style='color:#f0f6ff'>${pack>1?`${order.qty_requested/pack} BX (${order.qty_requested} EA)`: `${order.qty_requested} ${order.unit||""}`}</strong>
             </div>
           </div>
 
@@ -145,16 +146,16 @@ function confirmFormPage(order: any, by: string) {
 
             <div style='margin-bottom:14px'>
               <label style='font-size:11px;font-weight:700;color:#64748b;text-transform:uppercase;letter-spacing:0.5px;display:block;margin-bottom:6px'>
-                Actual Qty Ordered <span style='color:#64748b;font-weight:400'>(update if different from requested)</span>
+                Actual Qty Ordered ${pack>1?`(BX · ${pack} EA/box)`:""} <span style='color:#64748b;font-weight:400'>(update if different from requested)</span>
               </label>
-              <input type='number' name='qty_actual' value='${order.qty_actual_ordered || order.qty_requested}' min='1' step='1' required style='width:100%;border-radius:10px;border:1px solid #1e3a5f;background:#111827;color:#f0f6ff;padding:12px 14px;font-size:16px;font-weight:800;text-align:center;box-sizing:border-box;outline:none' />
+              <input type='number' name='qty_actual' value='${(order.qty_actual_ordered || order.qty_requested)/pack}' min='1' step='1' required style='width:100%;border-radius:10px;border:1px solid #1e3a5f;background:#111827;color:#f0f6ff;padding:12px 14px;font-size:16px;font-weight:800;text-align:center;box-sizing:border-box;outline:none' />
               <div style='font-size:11px;color:#334155;margin-top:5px'>Change this if the item only comes in cases or different pack sizes</div>
             </div>
 
             <div style='margin-bottom:14px'>
-              <label for='ordered_unit_price' style='font-size:11px;font-weight:700;color:#94a3b8;display:block;margin-bottom:6px'>Actual price per ordered count unit ($)</label>
-              <input id='ordered_unit_price' type='number' name='ordered_unit_price' min='0.0001' max='10000000' step='0.0001' value='${order.ordered_unit_price || ""}' placeholder='Leave blank if unknown' style='width:100%;border-radius:10px;border:1px solid #1e3a5f;background:#111827;color:#f0f6ff;padding:12px;box-sizing:border-box' />
-              <div style='font-size:12px;color:#94a3b8;margin-top:6px'>For boxes enter price per box; for each enter price per each. Saved-price estimate: ${order.requested_unit_price ? '$'+Number(order.requested_unit_price).toFixed(4) : 'unknown'}. Confirm the package basis before using it.</div>
+              <label for='ordered_unit_price' style='font-size:11px;font-weight:700;color:#94a3b8;display:block;margin-bottom:6px'>Actual price per ${pack>1?"box":"ordered count unit"} ($)</label>
+              <input id='ordered_unit_price' type='number' name='ordered_unit_price' min='0.0001' max='10000000' step='0.0001' value='${order.ordered_unit_price ? Number(order.ordered_unit_price)*pack : ""}' placeholder='Leave blank if unknown' style='width:100%;border-radius:10px;border:1px solid #1e3a5f;background:#111827;color:#f0f6ff;padding:12px;box-sizing:border-box' />
+              <div style='font-size:12px;color:#94a3b8;margin-top:6px'>For boxes enter price per box; for each enter price per each. Saved-price estimate: ${order.requested_unit_price ? '$'+(Number(order.requested_unit_price)*pack).toFixed(4) : 'unknown'}. Confirm the package basis before using it.</div>
             </div>
 
             <div style='margin-bottom:14px'>

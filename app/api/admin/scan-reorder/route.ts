@@ -13,15 +13,15 @@ async function handle(req: Request) {
     const itemId = new URL(req.url).searchParams.get("item_id") ?? "";
     if (!/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(itemId)) return respond({ok:false,error:"Invalid item."},400);
     const [item,setting] = await Promise.all([
-      supabaseAdmin.from("items").select("unit,units_per_box,is_box_item,is_active,low_level,par_level").eq("id",itemId).maybeSingle(),
+      supabaseAdmin.from("items").select("unit,purchase_unit,units_per_box,is_box_item,is_active,low_level,par_level").eq("id",itemId).maybeSingle(),
       supabaseAdmin.from("scan_reorder_settings").select("enabled").eq("item_id",itemId).eq("draft_user_id",id).maybeSingle()
     ]);
     if (item.error || setting.error) throw item.error || setting.error;
     if (!item.data) return respond({ok:false,error:"Item not found."},404);
-    const { unit,units_per_box,is_box_item,is_active,low_level:low,par_level:par }=item.data;
+    const { unit,purchase_unit,units_per_box,is_box_item,is_active,low_level:low,par_level:par }=item.data;
     const normalizedUnit=String(unit??"").trim().toUpperCase();
     const boxUnit=["BX","BOX","BOXES"].includes(normalizedUnit);
-    const eachUnit=["EA","EACH"].includes(normalizedUnit) && !is_box_item && (units_per_box??1)<=1;
+    const eachUnit=["EA","EACH"].includes(normalizedUnit) && !is_box_item && ((units_per_box??1)<=1 || (purchase_unit==="BX" && units_per_box>1));
     const eligible=Boolean(is_active && (boxUnit || eachUnit) && Number.isInteger(low) && Number.isInteger(par) && low>=0 && par>low);
     let enabled=setting.data?.enabled===true;
     if (req.method==="POST") {
@@ -32,7 +32,7 @@ async function handle(req: Request) {
       if(result.error)throw result.error;
       enabled=result.data.enabled;
     }
-    return respond({ok:true,enabled,eligible,low,par});
+    return respond({ok:true,enabled,eligible,low,par,purchase_pack_size:purchase_unit==="BX"?units_per_box:null});
   } catch {
     return respond({ok:false,error:"Auto-add settings are unavailable. No inventory quantities were edited."},503);
   }

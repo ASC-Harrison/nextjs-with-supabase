@@ -21,6 +21,7 @@ type Order = {
   vendor: string | null;
   unit: string | null;
   qty_requested: number;
+  purchase_pack_size?: number|null;
   qty_actual_ordered: number | null;
   qty_actual_received: number | null;
   requested_unit_price?: number | null;
@@ -789,7 +790,7 @@ export default function OrderHistoryPage() {
     const alreadyReceived = order.qty_actual_received || 0;
     setReceiveQty(String(Math.max(orderedQty - alreadyReceived, 1)));
     setReceivePrice("");
-    setReceiveUnitsPerPackage("1");
+    setReceiveUnitsPerPackage(String(order.purchase_pack_size||1));
     clearReceiptProblem();
     setReceivingOrder(order);
   }
@@ -905,8 +906,8 @@ export default function OrderHistoryPage() {
     ].filter(Boolean).join("\n\n");
     if (orderingInfo && !confirm(`Please confirm you read all ordering information before marking the item ordered:\n\n${orderingInfo}`)) return;
 
-    setOrderedQty(String(order.qty_actual_ordered || order.qty_requested));
-    setOrderedPrice(order.ordered_unit_price != null ? String(order.ordered_unit_price) : order.requested_unit_price != null ? String(order.requested_unit_price) : "");
+    setOrderedQty(String((order.qty_actual_ordered || order.qty_requested)/(order.purchase_pack_size||1)));
+    setOrderedPrice(order.ordered_unit_price != null ? String(order.ordered_unit_price*(order.purchase_pack_size||1)) : order.requested_unit_price != null ? String(order.requested_unit_price*(order.purchase_pack_size||1)) : "");
     setOrderingOrder(order);
   }
 
@@ -928,7 +929,7 @@ export default function OrderHistoryPage() {
     try {
       const { data: { session } } = await supabase.auth.getSession();
       if (!session) throw new Error("Please sign in again.");
-      const response=await fetch("/api/orders/mark-ordered",{method:"POST",headers:{"Content-Type":"application/json",Authorization:`Bearer ${session.access_token}`},body:JSON.stringify({order_id:order.id,qty_actual_ordered:qty,ordered_unit_price:price})});
+      const response=await fetch("/api/orders/mark-ordered",{method:"POST",headers:{"Content-Type":"application/json",Authorization:`Bearer ${session.access_token}`},body:JSON.stringify({order_id:order.id,qty_actual_ordered:qty*(order.purchase_pack_size||1),ordered_unit_price:price===null?null:price/(order.purchase_pack_size||1)})});
       const json=await response.json();
       if(!response.ok||!json.ok)throw new Error(json.error||"Could not mark this order as ordered");
       const savedOrder=json.order as Order;
@@ -1376,8 +1377,9 @@ This does NOT add ${qtyThisDelivery} to the inventory count. Use “Add to Inven
               <div style={{width:"min(430px,100%)",maxHeight:"calc(100vh - 32px)",overflowY:"auto",background:"#111827",border:"1px solid rgba(248,113,113,.28)",borderRadius:18,padding:18,boxShadow:"0 24px 70px rgba(0,0,0,.55)"}} onClick={event=>event.stopPropagation()}>
                 <div style={{fontSize:18,fontWeight:900,marginBottom:4}}>📦 Add & Receive</div>
                 <div style={{fontSize:13,color:"#cbd5e1",marginBottom:16}}>{receivingOrder.item_name}</div>
-                <label style={{display:"block",fontSize:11,fontWeight:800,color:"#94a3b8",marginBottom:5}}>AMOUNT RECEIVED</label>
+                <label style={{display:"block",fontSize:11,fontWeight:800,color:"#94a3b8",marginBottom:5}}>AMOUNT RECEIVED ({receivingOrder.unit||"units"})</label>
                 <input className="inp" inputMode="numeric" value={receiveQty} onChange={event=>setReceiveQty(event.target.value.replace(/\D/g,""))} style={{marginBottom:12,fontSize:18,fontWeight:900,textAlign:"center"}} />
+                {receivingOrder.purchase_pack_size && <div style={{display:"flex",gap:8,marginBottom:12}}><button type="button" className="received-only-btn" onClick={()=>setReceiveQty(String(receivingOrder.purchase_pack_size))}>1 BX = {receivingOrder.purchase_pack_size} EA</button><button type="button" className="received-only-btn" onClick={()=>setReceiveQty(String(2*receivingOrder.purchase_pack_size!))}>2 BX = {2*receivingOrder.purchase_pack_size} EA</button></div>}
                 <label style={{display:"block",fontSize:11,fontWeight:800,color:"#94a3b8",marginBottom:5}}>INVOICE PRICE PER PACKAGE (OPTIONAL)</label>
                 <input className="inp" inputMode="decimal" value={receivePrice} onChange={event=>setReceivePrice(event.target.value.replace(/[^0-9.]/g,""))} placeholder="Leave blank if unknown" style={{marginBottom:12}} />
                 {receivePrice.trim() && (
@@ -1401,13 +1403,13 @@ This does NOT add ${qtyThisDelivery} to the inventory count. Use “Add to Inven
               <div style={{width:"min(430px,100%)",background:"#111827",border:"1px solid rgba(248,113,113,.3)",borderRadius:18,padding:18,boxShadow:"0 24px 70px rgba(0,0,0,.55)"}} onClick={event=>event.stopPropagation()}>
                 <div style={{fontSize:18,fontWeight:900,marginBottom:4}}>✅ Mark Ordered</div>
                 <div style={{fontSize:13,color:"#cbd5e1",marginBottom:16}}>{orderingOrder.item_name}</div>
-                <label htmlFor="actual-ordered-qty" style={{display:"block",fontSize:11,fontWeight:800,color:"#94a3b8",marginBottom:5}}>AMOUNT ACTUALLY ORDERED</label>
+                <label htmlFor="actual-ordered-qty" style={{display:"block",fontSize:11,fontWeight:800,color:"#94a3b8",marginBottom:5}}>AMOUNT ACTUALLY ORDERED {orderingOrder.purchase_pack_size?`(BX · ${orderingOrder.purchase_pack_size} EA/box)`:orderingOrder.unit||""}</label>
                 <input id="actual-ordered-qty" className="inp" autoFocus inputMode="numeric" value={orderedQty} onChange={event=>setOrderedQty(event.target.value.replace(/\D/g,""))} onKeyDown={event=>{if(event.key === "Enter") void markOrdered();}} style={{width:"100%",marginBottom:8,fontSize:22,fontWeight:900,textAlign:"center"}} />
-                <label htmlFor="ordered-unit-price" style={{display:"block",fontSize:11,fontWeight:800,color:"#94a3b8",marginBottom:5}}>ACTUAL PRICE PER ORDERED COUNT UNIT ($)</label>
+                <label htmlFor="ordered-unit-price" style={{display:"block",fontSize:11,fontWeight:800,color:"#94a3b8",marginBottom:5}}>ACTUAL PRICE PER {orderingOrder.purchase_pack_size?"BOX":"ORDERED COUNT UNIT"} ($)</label>
                 <input id="ordered-unit-price" className="inp" type="number" min=".0001" step=".0001" value={orderedPrice} onChange={event=>setOrderedPrice(event.target.value)} placeholder="Leave blank if cost is unknown" style={{width:"100%",marginBottom:8}} />
-                <p style={{fontSize:12,color:"#cbd5e1"}}>If quantity is boxes, enter price per box; if each, enter price per each. {orderingOrder.requested_unit_price != null && <>Saved-price estimate: ${Number(orderingOrder.requested_unit_price).toFixed(4)} — confirm the package basis before using it.</>}</p>
+                <p style={{fontSize:12,color:"#cbd5e1"}}>{orderingOrder.purchase_pack_size?"Enter the price for one full box.":"If quantity is boxes, enter price per box; if each, enter price per each."} {orderingOrder.requested_unit_price != null && <>Saved-price estimate: ${(Number(orderingOrder.requested_unit_price)*(orderingOrder.purchase_pack_size||1)).toFixed(4)} — confirm the package basis before using it.</>}</p>
                 <p style={{fontSize:14,fontWeight:800}}>Order total: {orderedPrice.trim() && Number(orderedPrice)>0 ? `$${(Number(orderedQty)*Number(orderedPrice)).toFixed(2)}` : "Cost unknown"}</p>
-                <div style={{fontSize:11,color:"#94a3b8",lineHeight:1.5,marginBottom:14}}>Requested: <strong style={{color:"#f0f6ff"}}>{orderingOrder.qty_requested}</strong> {orderingOrder.unit || "units"}. Change the number above if a different amount was ordered.</div>
+                <div style={{fontSize:11,color:"#94a3b8",lineHeight:1.5,marginBottom:14}}>Requested: <strong style={{color:"#f0f6ff"}}>{orderingOrder.qty_requested/(orderingOrder.purchase_pack_size||1)}</strong> {orderingOrder.purchase_pack_size?`BX (${orderingOrder.qty_requested} EA)`:orderingOrder.unit || "units"}. Change the number above if a different amount was ordered.</div>
                 <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:9}}>
                   <button type="button" className="received-only-btn" style={{background:"#334155"}} disabled={updatingOrderId === orderingOrder.id} onClick={()=>setOrderingOrder(null)}>Cancel</button>
                   <button type="button" className="ordered-btn" style={{gridColumn:"auto"}} disabled={updatingOrderId === orderingOrder.id || !orderedQty} onClick={()=>void markOrdered()}>{updatingOrderId === orderingOrder.id ? "Saving…" : "Save as Ordered"}</button>
@@ -1553,7 +1555,7 @@ This does NOT add ${qtyThisDelivery} to the inventory count. Use “Add to Inven
                     <div className="tl-meta">
                       {order.vendor || "—"} · {order.unit || "—"}<br />
                       <strong style={{ color:"#f0f6ff" }}>Requested by: {order.requested_by}</strong> · {formatDate(order.created_at)}<br />
-                      Qty Requested: <strong style={{ color:"#f0f6ff" }}>{order.qty_requested}</strong>
+                      Qty Requested: <strong style={{ color:"#f0f6ff" }}>{order.purchase_pack_size?`${order.qty_requested/order.purchase_pack_size} BX (${order.qty_requested} EA)`:order.qty_requested}</strong>
                       {order.qty_actual_ordered && (
                         <span style={{ color:"#fcd34d" }}> · Qty Ordered: <strong>{order.qty_actual_ordered}</strong></span>
                       )}
