@@ -1,5 +1,7 @@
 "use client";
 
+import RestockReadyAlerts, { prepareRestockPush } from "@/app/components/RestockReadyAlerts";
+
 import { useEffect, useState, useRef } from "react";
 import { useRouter } from "next/navigation";
 import { createClient } from "@supabase/supabase-js";
@@ -314,6 +316,7 @@ export default function PreOpPage() {
         </div>
 
         <div className="wrap">
+          <RestockReadyAlerts db={supabase} area="Pre-Op Testing" staffName={staffName} />
           {/* Name prompt - blocks everything until name is set */}
           {namePrompt && (
             <div style={{ position:"fixed", inset:0, background:"rgba(0,0,0,0.85)", zIndex:200, display:"flex", alignItems:"center", justifyContent:"center", padding:24 }}>
@@ -411,6 +414,7 @@ export default function PreOpPage() {
                         headers: { "Content-Type": "application/json" },
                         body: JSON.stringify({
                           item_id: item.item_id,
+                          requester_push_endpoint: await prepareRestockPush(supabase),
                           item_name: item.name,
                           requested_by: staffName,
                           requested_from: "Pre-Op Testing",

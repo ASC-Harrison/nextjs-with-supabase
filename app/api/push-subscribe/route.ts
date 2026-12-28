@@ -38,12 +38,6 @@ export async function POST(req: Request) {
       return NextResponse.json({ ok: false, error: "Invalid push subscription" }, { status: 400 });
     }
 
-    const { error: deleteError } = await supabaseAdmin
-      .from("push_subscriptions")
-      .delete()
-      .eq("endpoint", subscription.endpoint);
-    if (deleteError) throw deleteError;
-
     const fallbackName =
       authData.user.user_metadata?.full_name?.trim() ||
       authData.user.email ||
@@ -55,14 +49,14 @@ export async function POST(req: Request) {
 
     const { error: insertError } = await supabaseAdmin
       .from("push_subscriptions")
-      .insert({
+      .upsert({
         endpoint: subscription.endpoint,
         p256dh: subscription.keys.p256dh,
         auth: subscription.keys.auth,
         staff_name: staffName,
         user_id: authData.user.id,
         updated_at: new Date().toISOString(),
-      });
+      }, { onConflict: "endpoint" });
 
     if (insertError) throw insertError;
     return NextResponse.json({ ok: true });

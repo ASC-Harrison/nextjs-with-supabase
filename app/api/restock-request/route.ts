@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { createClient } from "@supabase/supabase-js";
 import webpush from "web-push";
+import { createHash } from "node:crypto";
 
 const KAYA_AREA = "Kaya / Case Picking";
 const MAIN_SUPPLY_ID = "a09eb27b-e4a1-449a-8d2e-c45b24d6514f";
@@ -64,9 +65,13 @@ async function sendRestockPush(supabase: ReturnType<typeof getServiceClient>, pa
 
   webpush.setVapidDetails(subject, publicKey, privateKey);
 
+  // Incoming requests go to receiving administrators, not every requester who enables alerts.
+  const { data: admins, error: adminError } = await supabase.from("app_user_roles").select("user_id").eq("role", "admin");
+  if (adminError || !admins?.length) return { sent: 0, failed: 0, configured: true };
   const { data: subscriptions, error } = await supabase
     .from("push_subscriptions")
-    .select("endpoint,p256dh,auth");
+    .select("endpoint,p256dh,auth")
+    .in("user_id", admins.map(row => row.user_id));
 
   if (error) {
     console.error("Unable to load push subscriptions:", error.message);
@@ -105,12 +110,64 @@ async function sendRestockPush(supabase: ReturnType<typeof getServiceClient>, pa
   return { sent, failed, configured: true };
 }
 
+// The database records exactly one confirmation per restock request. A claim
+// prevents two simultaneous confirmations from sending the same push twice.
+async function notifyRestockReady(supabase: ReturnType<typeof getServiceClient>, id: string) {
+  try {
+    const claim = await supabase.from("restock_ready_notifications")
+      .update({ push_status: "sending" }).eq("request_id", id).eq("push_status", "queued")
+      .select("request_id,user_id,item_name,requested_from").maybeSingle();
+    if (claim.error) throw claim.error;
+    if (!claim.data) return;
+    const ready = claim.data;
+    const finish = async (status: string) => {
+      const result = await supabase.from("restock_ready_notifications").update({ push_status: status }).eq("request_id", id);
+      if (result.error) console.error("Restock confirmation status:", result.error.message);
+    };
+    try {
+      const [request, role, subscriptions] = await Promise.all([
+        supabase.from("restock_requests").select("requester_device_hash").eq("id", id).maybeSingle(),
+        supabase.from("app_user_roles").select("role").eq("user_id", ready.user_id).in("role", ["admin","staff","preop","kaya"]).limit(1).maybeSingle(),
+        supabase.from("push_subscriptions").select("endpoint,p256dh,auth").eq("user_id", ready.user_id),
+      ]);
+      if (request.error || role.error || subscriptions.error) throw new Error("Could not load requester notification settings");
+      // Some departments share a login. Never send a personal confirmation to all
+      // devices on that login; use only the device registered when the request was made.
+      const hash = request.data?.requester_device_hash;
+      const target = (subscriptions.data ?? []).find(sub => hash && createHash("sha256").update(sub.endpoint).digest("hex") === hash);
+      if (!role.data || !target) { await finish("unavailable"); return; }
+      const privateKey = process.env.VAPID_PRIVATE_KEY;
+      if (!privateKey) { await finish("unavailable"); return; }
+      const publicKey = process.env.NEXT_PUBLIC_VAPID_PUBLIC_KEY || "BMSdz66vdOV6IRhh5ObmNo8hnU8YlznA3mTxP22SG1JmRrSEhyeurlf5g2qKezphEc76qAjfIkBD9vI2PY9PNJI";
+      const subject = process.env.VAPID_SUBJECT || "mailto:hogstud800@gmail.com";
+      const url = ready.requested_from === KAYA_AREA ? "/kaya" : ready.requested_from === "Anesthesia" ? "/anesthesia" : ready.requested_from === "Pre-Op Testing" ? "/preop-testing" : "/preop";
+      try {
+        await webpush.sendNotification({ endpoint: target.endpoint, keys: { p256dh: target.p256dh, auth: target.auth } },
+          JSON.stringify({ title: "✅ Supplies Restocked", body: ready.item_name + " has been restocked and is ready.", url, tag: "restocked-" + id }),
+          { vapidDetails: { subject, publicKey, privateKey }, TTL: 86400, timeout: 5000 });
+        await finish("sent");
+      } catch (error: unknown) {
+        const code = typeof error === "object" && error !== null && "statusCode" in error ? Number(error.statusCode) : undefined;
+        if (code === 404 || code === 410) await supabase.from("push_subscriptions").delete().eq("endpoint", target.endpoint).eq("user_id", ready.user_id);
+        await finish("failed");
+      }
+    } catch (error: unknown) {
+      console.error("Unable to send restock confirmation:", errorMessage(error));
+      await finish("failed");
+    }
+  } catch (error: unknown) {
+    // The restock transaction already succeeded; never turn a push failure into
+    // an inventory failure. The persistent in-app confirmation is still available.
+    console.error("Restock confirmation:", errorMessage(error));
+  }
+}
+
 export async function GET(req: Request) {
   try {
     const supabase = getServiceClient();
     let query = supabase
       .from("restock_requests")
-      .select("*")
+      .select("id,item_id,item_name,requested_by,requested_from,notes,status,created_at,resolved_at,resolved_by")
       .order("created_at", { ascending: false })
       .limit(200);
 
@@ -172,7 +229,9 @@ export async function GET(req: Request) {
 
 export async function POST(req: Request) {
   try {
-    const { item_id, item_name, requested_by, requested_from } = await req.json();
+    const { item_id, item_name, requested_by, requested_from, requester_push_endpoint } = await req.json();
+    const requesterUserId = req.headers.get("x-asc-user-id");
+    if (!requesterUserId) return NextResponse.json({ ok: false, error: "Sign in required" }, { status: 401 });
     const role = req.headers.get("x-asc-role");
     const userEmail = req.headers.get("x-asc-user-email");
     if (!item_name || (!requested_by && role !== "kaya")) {
@@ -191,10 +250,17 @@ export async function POST(req: Request) {
         .maybeSingle();
       referenceNumber = item?.reference_number || null;
     }
+    let requesterDeviceHash: string | null = null;
+    if (typeof requester_push_endpoint === "string" && requester_push_endpoint.length <= 4096) {
+      const registered = await supabase.from("push_subscriptions").select("endpoint").eq("user_id", requesterUserId).eq("endpoint", requester_push_endpoint).maybeSingle();
+      if (!registered.error && registered.data) requesterDeviceHash = createHash("sha256").update(registered.data.endpoint).digest("hex");
+    }
     const { error } = await supabase.from("restock_requests").insert({
       item_id: item_id || null,
       item_name,
       requested_by: requester,
+      requester_user_id: requesterUserId,
+      requester_device_hash: requesterDeviceHash,
       requested_from: from,
       status: "PENDING",
     });
@@ -225,6 +291,7 @@ export async function PATCH(req: Request) {
       }
       const result = await supabase.rpc("fulfill_preop_iv_start_kit_with_draft", { p_request: id, p_actor: actor.email, p_user_id: actor.id });
       if (result.error) return NextResponse.json({ ok: false, error: result.error.message }, { status: 409 });
+      await notifyRestockReady(supabase, id);
       return NextResponse.json({ ok: true, ...result.data });
     }
 
@@ -323,7 +390,8 @@ export async function PATCH(req: Request) {
 
     const { id, status, resolved_by } = body;
     if (!id) return NextResponse.json({ ok: false, error: "Missing id" });
-    const newStatus = VALID_STATUSES.includes(status) ? status : "RESTOCKED";
+    if (!VALID_STATUSES.includes(status)) return NextResponse.json({ ok: false, error: "Invalid status" }, { status: 400 });
+    const newStatus = status;
 
     const update: Record<string, string> = { status: newStatus };
     if (newStatus === "RESTOCKED" || newStatus === "OUT_OF_STOCK") {
@@ -333,6 +401,7 @@ export async function PATCH(req: Request) {
 
     const { error } = await supabase.from("restock_requests").update(update).eq("id", id);
     if (error) return NextResponse.json({ ok: false, error: error.message });
+    if (newStatus === "RESTOCKED") await notifyRestockReady(supabase, id);
     return NextResponse.json({ ok: true });
   } catch (error: unknown) {
     return NextResponse.json({ ok: false, error: errorMessage(error) });

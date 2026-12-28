@@ -1,5 +1,7 @@
 "use client";
 
+import RestockReadyAlerts, { prepareRestockPush } from "@/app/components/RestockReadyAlerts";
+
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
 import { createClient } from "@supabase/supabase-js";
@@ -278,6 +280,7 @@ export default function AnesthesiaRestockPage() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           item_id: selected.item_id,
+                          requester_push_endpoint: await prepareRestockPush(supabase),
           item_name: selected.name,
           requested_by: staffName || "Anesthesia Staff",
           requested_from: ANESTHESIA_AREA,
@@ -317,6 +320,7 @@ export default function AnesthesiaRestockPage() {
         </div>
 
         <div className="k-wrap">
+          <RestockReadyAlerts db={supabase} area="Anesthesia" staffName={staffName} />
           <section className="k-hero">
             <div className="k-hero-title">Request supplies without changing counts</div>
             <div className="k-hero-copy">

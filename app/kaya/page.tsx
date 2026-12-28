@@ -1,5 +1,7 @@
 "use client";
 
+import RestockReadyAlerts, { prepareRestockPush } from "@/app/components/RestockReadyAlerts";
+
 import { useEffect, useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
 import { createClient } from "@supabase/supabase-js";
@@ -264,6 +266,7 @@ export default function KayaRestockPage() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           item_id: selected.item_id,
+                          requester_push_endpoint: await prepareRestockPush(supabase),
           item_name: selected.name,
           requested_by: staffName || "Kaya",
           requested_from: KAYA_AREA,
@@ -303,6 +306,7 @@ export default function KayaRestockPage() {
         </div>
 
         <div className="k-wrap">
+          <RestockReadyAlerts db={supabase} area="Kaya / Case Picking" />
           <section className="k-hero">
             <div className="k-hero-title">Request supplies without changing counts</div>
             <div className="k-hero-copy">
