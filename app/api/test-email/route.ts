@@ -1,4 +1,5 @@
 import { Resend } from "resend";
+import { orderingRecipients } from "@/lib/ordering-contact";
 
 function parseRecipients(raw: string | undefined) {
   if (!raw) return [];
@@ -14,7 +15,7 @@ export async function POST() {
     const from = process.env.LOW_STOCK_EMAIL_FROM;
     const toRaw = process.env.LOW_STOCK_EMAIL_TO;
 
-    const to = parseRecipients(toRaw);
+    const to = orderingRecipients(parseRecipients(toRaw));
 
     if (!resendKey) {
       return Response.json({ ok: false, error: "Missing RESEND_API_KEY" }, { status: 500 });
