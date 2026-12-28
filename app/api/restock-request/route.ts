@@ -15,21 +15,22 @@ async function pilotOwner(req: Request, supabase: ReturnType<typeof getServiceCl
 }
 
 async function ivKitPilot(supabase: ReturnType<typeof getServiceClient>) {
-  const [item, stock, orders] = await Promise.all([
+  const [item, stock, orders, preview] = await Promise.all([
     supabase.from("items").select("unit,units_per_box,low_level,par_level").eq("id", IV_KIT_ID).eq("is_active", true).maybeSingle(),
     supabase.from("storage_inventory").select("on_hand").eq("storage_area_id", MAIN_SUPPLY_ID).eq("item_id", IV_KIT_ID).maybeSingle(),
     supabase.from("order_requests").select("status,unit,qty_actual_ordered,qty_requested,qty_actual_received").eq("item_id", IV_KIT_ID)
       .in("status", ["PENDING", "ORDERED", "AWAITING", "BACKORDERED", "ISSUE"]).limit(1000),
+    supabase.rpc("iv_kit_replenishment_preview"),
   ]);
-  if (item.error || stock.error || orders.error || item.data?.unit !== "BX" || item.data.units_per_box !== 100 || !stock.data || orders.data.length >= 1000) return null;
+  if (item.error || stock.error || orders.error || preview.error || !preview.data || item.data?.unit !== "BX" || item.data.units_per_box !== 100 || !stock.data || orders.data.length >= 1000) return null;
   const onHand = Number(stock.data.on_hand);
   const low = Number(item.data.low_level);
   const par = Number(item.data.par_level);
-  const orderUnitsMatch = orders.data.every(row => ["BX", "BOX"].includes(String(row.unit).trim().toUpperCase()));
-  const onOrder = orderUnitsMatch ? orders.data.filter(row => row.status !== "PENDING").reduce((sum, row) =>
+  const orderUnitsMatch = orders.data.every(row => ["BX", "BOX", "BOXES"].includes(String(row.unit).trim().toUpperCase()));
+  const onOrder = orderUnitsMatch ? orders.data.filter(row => row.status !== "ISSUE").reduce((sum, row) =>
     sum + Math.max(0, Number(row.qty_actual_ordered ?? row.qty_requested) - Number(row.qty_actual_received ?? 0)), 0) : null;
   const pending = orders.data.some(row => row.status === "PENDING" || row.status === "ISSUE");
-  return { onHand, low, par, onOrder, pending, suggested: onOrder !== 0 || pending || onHand > low || onHand >= par ? 0 : 1 };
+  return { onHand, low, par, onOrder, pending, buildingOnHand: preview.data.buildingOnHand, enabled: preview.data.enabled, suggested: preview.data.suggested };
 }
 
 type PushSubscriptionRow = {

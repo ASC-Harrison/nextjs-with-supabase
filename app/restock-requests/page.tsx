@@ -25,7 +25,7 @@ type Request = {
   main_on_hand: number | null;
 };
 
-type IVKitPilot = { onHand: number; low: number; par: number; onOrder: number | null; pending: boolean; suggested: number };
+type IVKitPilot = { onHand: number; low: number; par: number; onOrder: number | null; pending: boolean; suggested: number | null; enabled: boolean; buildingOnHand: number };
 const IV_KIT_ID = "acaded5f-6a74-4b8d-b245-12fb9796f6c0";
 
 const CSS = `
@@ -142,8 +142,10 @@ export default function RestockRequestsPage() {
       const json = await response.json();
       if (!response.ok || !json.ok) throw new Error(json.error || "Could not fulfill this request.");
       const messages: Record<string,string> = {
-        added: "Refill recorded. One replacement box was added to your shared Order List for review.",
-        already_in_draft: "Refill recorded. IV Start Kits are already on your Order List.",
+        added: "Refill recorded. Replacement stock was added to your shared Order List for review.",
+        already_in_draft: `Refill recorded. IV Start Kits: ${json.draft_qty || "review"} BX on your shared Order List.`,
+        disabled: "Refill recorded. Auto-reorder is switched off.",
+        review: "Refill recorded. Check open orders or order units before ordering.",
         already_requested: "Refill recorded. There's already an open order or request for IV Start Kits.",
         not_needed: "Refill recorded. No replacement box was needed.",
       };
@@ -284,11 +286,11 @@ export default function RestockRequestsPage() {
           {ivPilot && <section aria-label="IV Start Kit reorder" className="req-card">
             <div className="req-name">Pre-Op IV Start Kit · Ref 01B1153A</div>
             {ivRefillMessage && <p className="takeout-msg" role="status">{ivRefillMessage}</p>}
-            <p className="req-meta">Main Sterile Supply: {ivPilot.onHand} BX · Reorder at {ivPilot.low} BX · Target {ivPilot.par} BX · 100 kits per box</p>
+            <p className="req-meta">Main Sterile Supply: {ivPilot.onHand} BX · Building: {ivPilot.buildingOnHand} BX · Reorder at {ivPilot.low} BX · Target {ivPilot.par} BX · 100 kits per box</p>
             <p className="takeout-msg">{orderDraft.items[IV_KIT_ID] !== undefined ? "Already in the shared order list."
-              : ivPilot.pending ? "An order request is already pending. Check it before adding more."
-              : ivPilot.onOrder === null ? "Check order units before reordering."
-              : ivPilot.suggested > 0 ? `Suggested reorder: ${ivPilot.suggested} BX${ivPilot.onOrder > 0 ? ` · ${ivPilot.onOrder} BX already on order` : ""}.`
+              : !ivPilot.enabled ? "Auto-reorder is off."
+              : ivPilot.suggested === null || ivPilot.onOrder === null ? "Review open order issues or units before reordering."
+              : ivPilot.suggested > 0 ? `Suggested reorder: ${ivPilot.suggested} BX${ivPilot.onOrder > 0 ? ` · ${ivPilot.onOrder} BX already requested or on order` : ""}.`
               : ivPilot.onOrder > 0 ? `${ivPilot.onOrder} BX already on order. No additional order suggested.`
               : "No order suggested at this stock level."}</p>
           </section>}
