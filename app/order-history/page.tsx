@@ -1512,7 +1512,7 @@ This does NOT add ${qtyThisDelivery} to the inventory count. Use “Add to Inven
           </div>
 
           {isKaya===false&&!isAndrea&&<button type="button" className={`view-tab ${orderView==="KAYA_UPDATES"?"active":""}`} aria-pressed={orderView==="KAYA_UPDATES"} onClick={()=>setOrderView("KAYA_UPDATES")}>Kaya Updates</button>}
-          {orderView==="LATE" && <p>Only items you explicitly sent a delivery follow-up about appear here. Waiting for Kaya to acknowledge appears first; acknowledged follow-ups stay until the order is received. Newly ordered or overdue items without a sent follow-up, and bulk Pending reminders, do not appear.</p>}
+          {orderView==="LATE" && <p>Only actual manual or automatic delivery follow-ups appear here. Automatic follow-ups are sent after five weekdays without delivery or an update, after any expected delivery date. Waiting for Kaya to acknowledge appears first; acknowledged follow-ups stay until received. Newly ordered items and bulk Pending reminders do not appear.</p>}
           <div className="controls">
             <input value={search} onChange={e => setSearch(e.target.value)} placeholder="Search item, vendor, staff…" className="inp" />
             <select value={staffFilter} onChange={e => setStaffFilter(e.target.value)} className="inp inp-sel">
