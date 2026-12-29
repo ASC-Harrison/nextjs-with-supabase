@@ -455,7 +455,7 @@ export default function Home() {
                 ["📊","Reports","/reports"],
                 ["💵","Cost Savings","/cost-savings"],
                 ["💳","Order Spending","/order-spending"],
-                ...(userEmail?.toLowerCase() === "hogstud800@gmail.com" ? [["🧾","Inventory Activity","/inventory-activity"]] : []),
+                ...(userEmail?.toLowerCase() === "hogstud800@gmail.com" ? [["🧾","Inventory Activity","/inventory-activity"],["▦","iPad Widget","/widget-setup"]] : []),
                 ["💰","Pricing Center","/price-editor"],
                 ["📊","Current Prices","/current-prices"],
                 ["🔎","Vendor Comparison","/vendor-comparison"],

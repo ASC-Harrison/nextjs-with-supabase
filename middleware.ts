@@ -162,6 +162,12 @@ export async function middleware(request: NextRequest) {
     return withSecurityHeaders(NextResponse.next());
   }
 
+  // Widget uses its own revocable read-only bearer key, verified by its route.
+  if (pathname === "/api/widget/summary" && request.method === "GET") {
+    if (!rateLimit(`widget:${ip}`, 60)) return jsonError("Too many requests", 429);
+    return withSecurityHeaders(NextResponse.next());
+  }
+
   // The scheduler route verifies its distinct Vault token inside a service-only RPC.
   if (["/api/auto-submit-worker", "/api/delivery-followup-worker"].includes(pathname) && request.method === "POST") {
     if (!rateLimit(`auto-submit:${ip}`, 30)) return jsonError("Too many requests", 429);
