@@ -2,7 +2,11 @@
 function validGTIN(value:string){if(!/^(\d{8}|\d{12}|\d{13}|\d{14})$/.test(value))return false;const d=value.split("").map(Number);const check=d.pop()!;return (10-d.reverse().reduce((sum,n,i)=>sum+n*(i%2===0?3:1),0)%10)%10===check;}
 function expiry(value?:string){if(!value||!/^\d{6}$/.test(value))return null;const y=2000+Number(value.slice(0,2)),m=Number(value.slice(2,4)),d=Number(value.slice(4,6));if(m<1||m>12)return null;const last=new Date(Date.UTC(y,m,0)).getUTCDate();if(d>last)return null;return new Date(Date.UTC(y,m-1,d||last)).toISOString().slice(0,10);}
 export function parseSupplyBarcode(input:string){
- const raw=input.trim().replace(/^\][A-Za-z][0-9]/,"");
+ const original=input.trim().replace(/^\][A-Za-z][0-9]/,"");
+ // Some GS1 DataMatrix readers return a leading FNC1/group separator.
+ // Strip only recognized leading separators, and only for a valid GS1 product identifier.
+ const candidate=original.replace(/^[\u001d\u241d]+/i,"");
+ const raw=(candidate.startsWith("01")&&validGTIN(candidate.slice(2,16)))||(candidate.startsWith("(01)")&&validGTIN(candidate.slice(4,18)))?candidate:original;
  if(!raw||raw.length>500)throw new Error("Scan a valid product barcode.");
  const fields:Record<string,string>={};let gtin:string|undefined;
  if(raw.startsWith("(01)")){
