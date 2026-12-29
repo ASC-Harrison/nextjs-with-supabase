@@ -448,6 +448,7 @@ export default function Home() {
                 ["🧠","Smart Reorder","/smart-reorder"],
                 ["✉️","Message Kaya","/message-kaya"],
                 ["🔄","Restock Requests","/restock-requests"],
+                ["📦","Smart Supply Scanner","/supply-scan"],
                 ["🎯","Inventory Accuracy","/recount"],
                 ["📦","Box Notes","/box-notes"],
                 ["➕","Add Items","/items"],

@@ -155,6 +155,7 @@ export default function ScanItemPage() {
       <div className="root">
         <div className="wrap">
           <button onClick={() => router.push("/")} className="back-btn">← Back</button>
+          <button onClick={() => router.push("/supply-scan")} className="btn" style={{background:"#19634f",color:"#e7fff6",marginBottom:14}}>📦 Smart Supply Scanner — Receive / Use</button>
 
           <div className="cam-wrap">
             <video ref={videoRef} autoPlay playsInline muted />
