@@ -174,6 +174,12 @@ export async function middleware(request: NextRequest) {
     return withSecurityHeaders(NextResponse.next());
   }
 
+  // Scheduled expiration pushes require the production cron secret; never trust user-agent alone.
+  if (pathname === "/api/expiration-worker" && request.method === "GET") {
+    if (!process.env.CRON_SECRET || request.headers.get("authorization") !== "Bearer "+process.env.CRON_SECRET) return jsonError("Unauthorized", 401);
+    return withSecurityHeaders(NextResponse.next());
+  }
+
   const userAgent = (request.headers.get("user-agent") ?? "").toLowerCase();
   if (
     pathname === "/api/inventory-check" &&
