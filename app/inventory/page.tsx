@@ -297,21 +297,22 @@ function TabBtn({active,onClick,children}:{active:boolean;onClick:()=>void;child
 function ModeBtn({active,danger,onClick,children}:{active:boolean;danger?:boolean;onClick:()=>void;children:React.ReactNode}){return <button onClick={onClick} className={`mode-btn ${danger?"mode-use":"mode-rst"} ${active?"on":"off"}`}>{children}</button>;}
 function QtyBtn({onClick,children}:{onClick:()=>void;children:React.ReactNode}){return <button type="button" onClick={(e)=>{e.preventDefault();e.stopPropagation();onClick();}} className="qty-btn">{children}</button>;}
 
-function ScanReorderSwitch({ itemId, unit, isActive }: { itemId: string; unit: string | null; isActive: boolean | null }) {
-  const [data,setData]=useState<{enabled:boolean;eligible:boolean;low:number|null;par:number|null;purchase_pack_size?:number|null}|null>(null);
+function ScanReorderSwitch({ itemId, unit, isActive, onPurchaseSaved }: { itemId: string; unit: string | null; isActive: boolean | null; onPurchaseSaved:(pack:number|null,price:number|null)=>void }) {
+  const [data,setData]=useState<{enabled:boolean;eligible:boolean;low:number|null;par:number|null;purchase_pack_size?:number|null;unit:string|null;purchase_unit:string|null;units_per_box:number|null;is_box_item:boolean|null;price:number|null}|null>(null);
   const [busy,setBusy]=useState(false);
   const [message,setMessage]=useState("");
   const [loadAttempt,setLoadAttempt]=useState(0);
   const [loadError,setLoadError]=useState("");
   const [savingError,setSavingError]=useState(false);
-  async function call(enabled?: boolean) {
+  const [purchaseEdit,setPurchaseEdit]=useState(false),[orderUnit,setOrderUnit]=useState<"EA"|"BX">("EA"),[packInput,setPackInput]=useState("1"),[packagePrice,setPackagePrice]=useState("");
+  async function call(enabled?: boolean, purchase?:Record<string,unknown>) {
     const { data: { session } } = await supabase.auth.getSession();
     if (!session) throw new Error("Please sign in again.");
     const res = await fetch("/api/admin/scan-reorder?item_id="+encodeURIComponent(itemId), {
-      method: enabled===undefined ? "GET" : "POST",
+      method: enabled===undefined && !purchase ? "GET" : "POST",
       headers: { Authorization: `Bearer ${session.access_token}`, "Content-Type":"application/json" },
       cache:"no-store",
-      ...(enabled===undefined ? {} : { body:JSON.stringify({ enabled }) }),
+      ...(purchase ? {body:JSON.stringify({purchase_settings:purchase})}:enabled===undefined ? {} : { body:JSON.stringify({ enabled }) }),
     });
     const result=await res.json();
     if (!res.ok || !result.ok) throw new Error(result.error || "Could not load the auto-add setting.");
@@ -334,7 +335,15 @@ function ScanReorderSwitch({ itemId, unit, isActive }: { itemId: string; unit: s
     } catch(e) { setSavingError(true); setMessage(e instanceof Error ? e.message : "Could not save the setting."); }
     finally { setBusy(false); }
   }
-  const normalizedUnit=(unit??"").trim().toUpperCase();
+  function editPurchase(){if(!data)return;setOrderUnit(data.purchase_unit==="BX"?"BX":"EA");setPackInput(String(data.units_per_box??1));setPackagePrice(data.price==null?"":String(data.price));setPurchaseEdit(true);setMessage("");}
+  async function savePurchase(){
+    if(!data||busy)return;const pack=orderUnit==="EA"?1:Number(packInput);const price=packagePrice.trim()===""?null:Number(packagePrice);
+    if(!Number.isInteger(pack)||pack< (orderUnit==="BX"?2:1)||pack>100000||price!==null&&(!Number.isFinite(price)||price<0||price>10000000)){setSavingError(true);setMessage("Enter a valid package size and price.");return;}
+    if(!confirm("Keep inventory counted in EACH and order future supplies by "+orderUnit+" ("+pack+" EA per purchasing unit). "+(price===null?"The price will be saved as unknown.":"Confirm $"+price.toFixed(2)+" is the price per "+orderUnit+".")+" Existing stock counts, LOW and PAR stay unchanged. Save?"))return;
+    setBusy(true);setMessage("");setSavingError(false);
+    try{await call(undefined,{order_unit:orderUnit,pack,price,expected_unit:data.unit,expected_purchase:data.purchase_unit,expected_pack:data.units_per_box,expected_price:data.price});const fresh=await call();setData(fresh);setPurchaseEdit(false);onPurchaseSaved(fresh.purchase_pack_size??null,fresh.price);setMessage("Purchasing settings saved. Future orders use "+orderUnit+"; on-hand counts were not changed.");}catch(e){setSavingError(true);setMessage(e instanceof Error?e.message:"Unable to save purchasing settings.");}finally{setBusy(false);}
+  }
+  const normalizedUnit=(data?.unit??unit??"").trim().toUpperCase();
   const supportedUnit=["EA","EACH","BX","BOX","BOXES"].includes(normalizedUnit);
   const countUnit=["BX","BOX","BOXES"].includes(normalizedUnit)?"BX":normalizedUnit==="EA"||normalizedUnit==="EACH"?"EA":unit||"";
   const invalidReason = !data || data.eligible ? "" :
@@ -343,9 +352,11 @@ function ScanReorderSwitch({ itemId, unit, isActive }: { itemId: string; unit: s
     data.low===null || data.par===null || data.low<0 || data.par<=data.low ? "Save a Low level of 0 or more and a PAR greater than Low. Then reopen Edit Item." :
     "This EA item has a box or pack size greater than one. Verify its counting and purchasing unit before enabling auto-reorder.";
   return <div className="c-panel mb3">
-    <div className="s-title">Reorder after stock use</div>
+    <div className="s-title">Purchasing unit</div>
+    {data&&<><p style={{fontSize:13,color:"var(--text2)"}}>Count: <strong>{countUnit}</strong> · Order: <strong>{data.purchase_unit==="BX"?"BX":countUnit}</strong>{data.purchase_pack_size?` (${data.purchase_pack_size} EA per BX)`:""}</p>{["EA","EACH"].includes(normalizedUnit)&&!data.is_box_item&&isActive&&!purchaseEdit&&<button type="button" className="btn btn-ac" disabled={busy} onClick={editPurchase}>Change purchasing unit</button>}{purchaseEdit&&<div className="c-panel mt2"><label className="f-lbl">Order by</label><select className="inp" value={orderUnit} disabled={busy} onChange={e=>{setOrderUnit(e.target.value as "EA"|"BX");setPackagePrice("");if(e.target.value==="BX"&&Number(packInput)<2)setPackInput("2");}}><option value="EA">EACH — buy individually</option><option value="BX">BX — buy full boxes</option></select>{orderUnit==="BX"&&<label className="f-lbl" style={{display:"block",marginTop:8}}>Individual items per box<input className="inp" type="number" min="2" max="100000" value={packInput} disabled={busy} onChange={e=>{setPackInput(e.target.value);setPackagePrice("");}}/></label>}<label className="f-lbl" style={{display:"block",marginTop:8}}>Verified price per {orderUnit==="BX"?"box":"each"} (optional)<input className="inp" type="number" min="0" step="0.01" value={packagePrice} disabled={busy} placeholder="Unknown price" onChange={e=>setPackagePrice(e.target.value)}/></label><p style={{fontSize:12,color:"var(--text2)"}}>Use the actual purchasing price for the new package size. Blank means unknown. Changing this does not convert counts, LOW or PAR. Existing draft or outstanding orders must be resolved first.</p><div className="fx" style={{gap:8}}><button type="button" className="btn btn-ac" disabled={busy} onClick={()=>void savePurchase()}>{busy?"Saving…":"Save purchasing settings"}</button><button type="button" className="btn btn-gh" disabled={busy} onClick={()=>setPurchaseEdit(false)}>Cancel</button></div></div>}{countUnit==="BX"&&<p style={{fontSize:12,color:"var(--text2)"}}>Already counted and ordered by the box. No conversion is needed.</p>}</>}
+    <div className="s-title mt3">Reorder after stock use</div>
     <label className="chk-row">
-      <input type="checkbox" role="switch" checked={data?.enabled??false} disabled={busy||!data||(!data.eligible&&!data.enabled)}
+      <input type="checkbox" role="switch" checked={data?.enabled??false} disabled={busy||purchaseEdit||!data||(!data.eligible&&!data.enabled)}
         onChange={e=>void toggle(e.target.checked)}/>
       <span>Auto-add to Order List {busy?" · Saving…":data?.enabled?" · ON":data?" · OFF":""}</span>
     </label>
@@ -1389,7 +1400,7 @@ export default function InventoryPage() {
               <button onClick={async()=>{const n=parseIntSafe(parInput);if(n===null||n<0)return alert("Enter a valid PAR (0 or more).");const res=await fetch("/api/building-inventory/update",{method:"POST",headers:{"Content-Type":"application/json"},cache:"no-store",body:JSON.stringify({item_id:totalsEditRow.item_id,action:"SET_PAR",par_level:n})});const json=await res.json();if(!json.ok)return alert(`PAR update failed: ${json.error}`);pushAudit({action:"TOTALS_ADJUST",details:`PAR Set Item=${totalsEditRow.name} Par=${n}`});setTotalsEditOpen(false);await loadTotals();}} className="btn btn-ac s0">Set PAR</button>
             </div>
           </div>
-          {isInventoryOwner && <ScanReorderSwitch key={totalsEditRow.item_id} itemId={totalsEditRow.item_id} unit={totalsEditRow.unit} isActive={totalsEditRow.is_active}/>}
+          {isInventoryOwner && <ScanReorderSwitch key={totalsEditRow.item_id} itemId={totalsEditRow.item_id} unit={totalsEditRow.unit} isActive={totalsEditRow.is_active} onPurchaseSaved={(pack,price)=>{setPriceInput(price==null?"":String(price));setTotalsEditRow(prev=>prev?{...prev,purchase_pack_size:pack,price}:prev);void loadTotals();}}/>}
           <div className="c-panel mb3">
             <div className="s-title">Item details</div>
             <div className="g2 mt2">
