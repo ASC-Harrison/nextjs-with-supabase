@@ -72,6 +72,8 @@ type Order = {
 };
 
 const deliveryStates = ["ORDERED", "BACKORDERED", "AWAITING"];
+const remainingOnOrder=(o:Order)=>Math.max(0,(o.qty_actual_ordered??o.qty_requested)-(o.qty_actual_received??0));
+const canReceiveIssue=(o:Order)=>!!o.item_id&&remainingOnOrder(o)>0&&deliveryStates.includes(o.status==="ISSUE"?(o.issue_previous_status||""):o.status);
 function hasOutstandingDelivery(order: Order) {
   return deliveryStates.includes(order.status) && (order.qty_actual_received ?? 0) < (order.qty_actual_ordered ?? order.qty_requested);
 }
@@ -589,6 +591,8 @@ export default function OrderHistoryPage() {
   const [receiptNoteSaving, setReceiptNoteSaving] = useState(false);
   const [issueOrder, setIssueOrder] = useState<Order | null>(null);
   const [issueNote, setIssueNote] = useState("");
+  const [issueQty,setIssueQty]=useState("");
+  const [issueAddInventory,setIssueAddInventory]=useState(true);
   const [issueSaving, setIssueSaving] = useState(false);
   const [detailsOrder, setDetailsOrder] = useState<Order | null>(null);
   const [poNumber, setPoNumber] = useState("");
@@ -1151,10 +1155,16 @@ This does NOT add ${qtyThisDelivery} to the inventory count. Use “Add to Inven
     }
   }
 
+  function openIssue(order:Order){setIssueOrder(order);setIssueNote(order.status==="ISSUE"?order.issue_note||"":"");setIssueQty("");setIssueAddInventory(true);}
+
   async function markAsIssue() {
     if (!issueOrder || issueSaving) return;
     const note = issueNote.trim();
-    if (!note) return alert("Please describe the issue first.");
+    if (!note && issueOrder.status!=="ISSUE") return alert("Please describe the issue first.");
+    const qty=issueQty.trim()?Number(issueQty):0;
+    if(!Number.isInteger(qty)||qty<0||qty>remainingOnOrder(issueOrder)||(!canReceiveIssue(issueOrder)&&qty>0))return alert("Enter a quantity no greater than the outstanding order.");
+    if(issueOrder.status==="ISSUE"&&qty<=0)return alert("Enter the amount actually received.");
+    if(qty>0&&!confirm("Record "+qty+" "+(issueOrder.unit||"units")+" received this delivery? "+(issueAddInventory?"This also adds that quantity to Main Sterile Supply.":"Inventory will remain unchanged.")+" The issue stays open."))return;
     setIssueSaving(true);
     try {
       const { data: { session } } = await supabase.auth.getSession();
@@ -1162,7 +1172,7 @@ This does NOT add ${qtyThisDelivery} to the inventory count. Use “Add to Inven
       const response = await fetch("/api/orders/issue", {
         method:"POST",
         headers:{ "Content-Type":"application/json", Authorization:`Bearer ${session.access_token}` },
-        body:JSON.stringify({ order_id:issueOrder.id, note }),
+        body:JSON.stringify(qty>0?{action:"receive_issue_quantity",order_id:issueOrder.id,note,qty,expected_received:issueOrder.qty_actual_received??0,expected_ordered:issueOrder.qty_actual_ordered??issueOrder.qty_requested,add_inventory:issueAddInventory}:{order_id:issueOrder.id,note}),
       });
       const json = await response.json();
       if (!response.ok || !json.ok) throw new Error(json.error || "Could not move this order to Issues");
@@ -1172,7 +1182,7 @@ This does NOT add ${qtyThisDelivery} to the inventory count. Use “Add to Inven
       setIssueOrder(null);
       setIssueNote("");
       setOrderView("ISSUES");
-      alert("Moved to Issues and Kaya was notified.");
+      alert(qty>0?`Recorded ${qty} ${issueOrder.unit||"units"} received. ${json.remaining} remaining. ${issueAddInventory?"Inventory updated.":"Inventory unchanged."} Issue stays open. ${json.email_sent?"Kaya notified.":"Notification failed — use Send Current Issues to Kaya; do not record the receipt again."}`:"Moved to Issues and Kaya was notified.");
     } catch (error) {
       alert(`Could not move this order to Issues: ${error instanceof Error ? error.message : "Unknown error"}`);
     } finally {
@@ -1451,15 +1461,23 @@ This does NOT add ${qtyThisDelivery} to the inventory count. Use “Add to Inven
           ), document.body)}
           {issueOrder && createPortal((
             <div style={{position:"fixed",inset:0,zIndex:1000,background:"rgba(2,6,23,.82)",display:"grid",placeItems:"center",padding:16}} onClick={()=>{if(!issueSaving)setIssueOrder(null);}}>
-              <div style={{width:"min(430px,100%)",background:"#111827",border:"1px solid rgba(249,115,22,.35)",borderRadius:18,padding:18,boxShadow:"0 24px 70px rgba(0,0,0,.55)"}} onClick={event=>event.stopPropagation()}>
-                <div style={{fontSize:18,fontWeight:900,marginBottom:4}}>⚠️ Move to Issues</div>
+              <div style={{width:"min(430px,100%)",maxHeight:"calc(100dvh - 32px)",overflowY:"auto",background:"#111827",border:"1px solid rgba(249,115,22,.35)",borderRadius:18,padding:18,boxShadow:"0 24px 70px rgba(0,0,0,.55)"}} onClick={event=>event.stopPropagation()}>
+                <div style={{fontSize:18,fontWeight:900,marginBottom:4}}>{issueOrder.status==="ISSUE"?"Record delivery · Issue remains open":"⚠️ Move to Issues"}</div>
                 <div style={{fontSize:13,color:"#cbd5e1",marginBottom:14}}>{issueOrder.item_name}</div>
-                <label style={{display:"block",fontSize:11,fontWeight:800,color:"#fdba74",marginBottom:5}}>WHAT IS THE ISSUE?</label>
+                {issueOrder.status!=="ISSUE"&&<><label style={{display:"block",fontSize:11,fontWeight:800,color:"#fdba74",marginBottom:5}}>WHAT IS THE ISSUE?</label>
                 <textarea value={issueNote} onChange={event=>setIssueNote(event.target.value.slice(0,500))} rows={4} placeholder="Example: Wrong quantity delivered, damaged box, or vendor follow-up needed." style={{width:"100%",borderRadius:9,border:"1px solid rgba(249,115,22,.3)",background:"#0f172a",color:"#f0f6ff",padding:"10px 11px",fontSize:13,fontFamily:"inherit",outline:"none",resize:"vertical",marginBottom:12}} />
-                <div style={{fontSize:11,color:"#94a3b8",lineHeight:1.5,marginBottom:14}}>This moves the order into Issues and emails Kaya. It will not change the item or inventory count.</div>
+                </>}
+                 {canReceiveIssue(issueOrder)&&<div style={{background:"#0f172a",border:"1px solid #334155",borderRadius:10,padding:12,marginBottom:12}}>
+                   <div style={{fontSize:13,marginBottom:8}}>Ordered: {issueOrder.qty_actual_ordered??issueOrder.qty_requested} · Received: {issueOrder.qty_actual_received??0} · <strong style={{color:"#fdba74"}}>Remaining: {remainingOnOrder(issueOrder)} {issueOrder.unit}</strong></div>
+                   <label htmlFor="issue-receive-qty" style={{display:"block",fontSize:12,fontWeight:800}}>Amount actually received this delivery ({issueOrder.unit||"units"})</label>
+                   <div style={{display:"flex",gap:8,margin:"8px 0"}}><button type="button" className="received-only-btn" style={{width:48,background:"#334155"}} disabled={issueSaving||Number(issueQty)<=0} onClick={()=>setIssueQty(String(Math.max(0,Number(issueQty)-1)))}>−</button><input id="issue-receive-qty" className="inp" inputMode="numeric" value={issueQty} placeholder="0" onChange={e=>setIssueQty(e.target.value.replace(/\D/g,""))} style={{textAlign:"center",fontSize:18}}/><button type="button" className="received-only-btn" style={{width:48}} disabled={issueSaving||Number(issueQty)>=remainingOnOrder(issueOrder)} onClick={()=>setIssueQty(String(Math.min(remainingOnOrder(issueOrder),(Number(issueQty)||0)+1)))}>+</button></div>
+                   <div style={{fontSize:12,color:"#94a3b8",marginBottom:8}}>Leave blank if nothing arrived. {Number(issueQty)>remainingOnOrder(issueOrder)?"Quantity exceeds the remaining order.":"Remaining after this receipt: "+(remainingOnOrder(issueOrder)-(Number(issueQty)||0))+" "+(issueOrder.unit||"")}</div>
+                   {Number(issueQty)>0&&<div style={{display:"grid",gap:8,fontSize:13}}><label><input type="radio" name="issue-inventory" checked={issueAddInventory} onChange={()=>setIssueAddInventory(true)}/> Add received quantity to Main Sterile Supply</label><label><input type="radio" name="issue-inventory" checked={!issueAddInventory} onChange={()=>setIssueAddInventory(false)}/> Already counted in inventory — record receipt only</label></div>}
+                 </div>}
+                 <div style={{fontSize:12,color:"#94a3b8",lineHeight:1.5,marginBottom:14}}>The order stays in Issues, and Kaya is notified. Only the amount received is recorded. Any remaining quantity stays outstanding.</div>
                 <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:9}}>
                   <button type="button" className="received-only-btn" style={{background:"#334155"}} disabled={issueSaving} onClick={()=>setIssueOrder(null)}>Cancel</button>
-                  <button type="button" className="received-only-btn" style={{background:"#ea580c"}} disabled={issueSaving || !issueNote.trim()} onClick={markAsIssue}>{issueSaving ? "Moving…" : "Move to Issues"}</button>
+                  <button type="button" className="received-only-btn" style={{background:"#ea580c"}} disabled={issueSaving || (issueOrder.status!=="ISSUE"&&!issueNote.trim()) || (issueOrder.status==="ISSUE"&&Number(issueQty)<=0) || Number(issueQty)>remainingOnOrder(issueOrder)} onClick={markAsIssue}>{issueSaving ? "Saving…" : issueOrder.status==="ISSUE"?"Record Receipt":Number(issueQty)>0?"Record & Move to Issues":"Move to Issues"}</button>
                 </div>
               </div>
             </div>
@@ -1559,6 +1577,7 @@ This does NOT add ${qtyThisDelivery} to the inventory count. Use “Add to Inven
                       {order.qty_actual_ordered && (
                         <span style={{ color:"#fcd34d" }}> · Qty Ordered: <strong>{order.qty_actual_ordered}</strong></span>
                       )}
+                      {order.status==="ISSUE"&&<span style={{color:"#fdba74"}}> · Outstanding: <strong>{remainingOnOrder(order)} {order.unit}</strong></span>}
                       {order.qty_actual_received && (
                         <span style={{ color:"#6ee7b7" }}> · Received: <strong>{order.qty_actual_received}</strong></span>
                       )}
@@ -1763,12 +1782,13 @@ This does NOT add ${qtyThisDelivery} to the inventory count. Use “Add to Inven
                         >
                           {updatingOrderId === order.id ? "Saving…" : "✅ Received Only"}
                         </button>}
-                        {isKaya===false&&!isAndrea&&<button type="button" className="issue-btn" disabled={issueSaving} onClick={()=>{setIssueOrder(order);setIssueNote("");}}>⚠️ Move to Issues</button>}
+                        {isKaya===false&&!isAndrea&&<button type="button" className="issue-btn" disabled={issueSaving} onClick={()=>openIssue(order)}>⚠️ Move to Issues</button>}
                       </div>
                     )}
                     {isKaya===false && !isAndrea && order.status === "ISSUE" && (
                       <div className="order-actions">
-                        <button type="button" className="resolve-issue-btn" disabled={issueSaving} onClick={()=>resolveIssue(order)}>{issueSaving ? "Saving…" : "✓ Resolve / Move Back"}</button>
+                        {canReceiveIssue(order)&&<button type="button" className="receive-btn" style={{gridColumn:"1/-1"}} disabled={issueSaving} onClick={()=>openIssue(order)}>📦 Record Received Quantity</button>}
+                         <button type="button" className="resolve-issue-btn" disabled={issueSaving} onClick={()=>resolveIssue(order)}>{issueSaving ? "Saving…" : "✓ Resolve / Move Back"}</button>
                       </div>
                     )}
                     {isKaya===false && !isAndrea && order.status === "RECEIVED" && (
