@@ -450,6 +450,7 @@ export default function Home() {
                 ["🔄","Restock Requests","/restock-requests"],
                 ["📦","Smart Supply Scanner","/supply-scan"],
                 ["📅","Expiration Alerts","/supply-scan?expiration=1#expiration-stock"],
+                ["📦","Custom Boxes / Kits","/custom-boxes"],
                 ["🎯","Inventory Accuracy","/recount"],
                 ["📦","Box Notes","/box-notes"],
                 ["➕","Add Items","/items"],
