@@ -3,6 +3,10 @@
     {
       "path": "/api/inventory-check",
       "schedule": "0 6 * * *"
+    },
+    {
+      "path": "/api/expiration-worker",
+      "schedule": "0 13 * * *"
     }
   ]
 }
