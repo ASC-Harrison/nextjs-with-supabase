@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { Resend } from "resend";
+import { createClient } from "@supabase/supabase-js";
 import { supabaseAdmin } from "@/lib/supabaseAdmin";
 
 const resend = new Resend(process.env.RESEND_API_KEY);
@@ -14,6 +15,8 @@ type IssueOrder = {
   vendor: string | null;
   unit: string | null;
   qty_requested: number | null;
+  qty_actual_ordered?: number|null;
+  qty_actual_received?: number|null;
   status: string;
   requested_by: string | null;
   issue_note: string | null;
@@ -47,6 +50,9 @@ function issueText(order: IssueOrder) {
     `Reference #: ${order.reference_number || "—"}`,
     `Vendor: ${order.vendor || "—"}`,
     `Quantity requested: ${order.qty_requested ?? "—"} ${order.unit || ""}`.trim(),
+    `Ordered: ${order.qty_actual_ordered ?? order.qty_requested ?? "—"} ${order.unit || ""}`.trim(),
+    `Received to date: ${order.qty_actual_received ?? 0} ${order.unit || ""}`.trim(),
+    `Outstanding: ${Math.max(0,(order.qty_actual_ordered ?? order.qty_requested ?? 0)-(order.qty_actual_received??0))} ${order.unit||""}`.trim(),
     `Originally requested by: ${order.requested_by || "Staff"}`,
     `Reported by: ${order.issue_reported_by || "Staff"}`,
   ].join("\n");
@@ -60,6 +66,7 @@ function issueCard(order: IssueOrder) {
       <tr><td style="padding:4px;color:#64748b">Reference #</td><td style="padding:4px;font-weight:700">${escapeHtml(order.reference_number || "—")}</td></tr>
       <tr><td style="padding:4px;color:#64748b">Vendor</td><td style="padding:4px;font-weight:700">${escapeHtml(order.vendor || "—")}</td></tr>
       <tr><td style="padding:4px;color:#64748b">Quantity requested</td><td style="padding:4px;font-weight:700">${order.qty_requested ?? "—"} ${escapeHtml(order.unit || "")}</td></tr>
+      <tr><td style="padding:4px;color:#64748b">Received / outstanding</td><td style="padding:4px;font-weight:700">${order.qty_actual_received??0} / ${Math.max(0,(order.qty_actual_ordered??order.qty_requested??0)-(order.qty_actual_received??0))} ${escapeHtml(order.unit||"")}</td></tr>
       <tr><td style="padding:4px;color:#64748b">Reported by</td><td style="padding:4px;font-weight:700">${escapeHtml(order.issue_reported_by || "Staff")}</td></tr>
     </table>
   </div>`;
@@ -116,7 +123,7 @@ export async function POST(request: Request) {
     if (action === "notify_current") {
       const { data, error } = await supabaseAdmin
         .from("order_requests")
-        .select("id,item_name,reference_number,vendor,unit,qty_requested,status,requested_by,issue_note,issue_reported_by,issue_reported_at")
+        .select("id,item_name,reference_number,vendor,unit,qty_requested,qty_actual_ordered,qty_actual_received,status,requested_by,issue_note,issue_reported_by,issue_reported_at")
         .eq("status", "ISSUE")
         .order("issue_reported_at", { ascending:true });
       if (error) throw error;
@@ -140,12 +147,29 @@ export async function POST(request: Request) {
     const orderId = typeof body?.order_id === "string" ? body.order_id.trim() : "";
     const note = typeof body?.note === "string" ? body.note.trim() : "";
     if (!orderId) return NextResponse.json({ ok:false, error:"Order is required" }, { status:400 });
+    if (body?.action === "receive_issue_quantity") {
+      if (roleRow.role !== "admin") return NextResponse.json({ok:false,error:"Administrator access required"},{status:403});
+      if (!Number.isInteger(body.qty) || body.qty<=0 || !Number.isInteger(body.expected_received) || !Number.isInteger(body.expected_ordered) || typeof body.add_inventory!=="boolean") return NextResponse.json({ok:false,error:"Enter a valid receipt quantity"},{status:400});
+      const db=createClient(process.env.NEXT_PUBLIC_SUPABASE_URL!,process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!,{global:{headers:{Authorization:"Bearer "+token}},auth:{persistSession:false,autoRefreshToken:false}});
+      const result=await db.rpc("asc_receive_issue_quantity",{p_order_id:orderId,p_qty:body.qty,p_expected_received:body.expected_received,p_expected_ordered:body.expected_ordered,p_note:note||null,p_add_inventory:body.add_inventory});
+      if(result.error)return NextResponse.json({ok:false,error:result.error.message},{status:409});
+      const saved=result.data.order as IssueOrder;
+      // The receipt has committed. A notification failure must never roll back or repeat a physical receipt.
+      let notified=false, messageSaved=false;
+      try{
+        const subject="Issue receipt update — "+saved.item_name+" — Baxter ASC";
+        const details="Received this delivery: "+body.qty+" "+(saved.unit||"")+". Outstanding: "+result.data.remaining+" "+(saved.unit||"")+". Issue remains open.";
+        const sent=await resend.emails.send({from:"Baxter ASC <orders@ascinventory.com>",to:ORDERING_EMAILS,subject,html:emailShell(saved.item_name,"<p>"+escapeHtml(details)+"</p>"+issueCard(saved))});
+        if(!sent.error){notified=true;const msg=await saveMessage(authData.user,sender,subject,details+"\\n\\n"+issueText(saved),sent.data?.id);messageSaved=!msg.error;}
+      }catch{ /* Return saved receipt even if notification is unavailable. */ }
+      return NextResponse.json({ok:true,order:saved,remaining:result.data.remaining,inventory_added:result.data.inventory_added,email_sent:notified,message_saved:messageSaved});
+    }
     if (!note) return NextResponse.json({ ok:false, error:"Please describe the issue first" }, { status:400 });
     if (note.length > 500) return NextResponse.json({ ok:false, error:"Issue details are limited to 500 characters" }, { status:400 });
 
     const { data:order, error:orderError } = await supabaseAdmin
       .from("order_requests")
-      .select("id,item_name,reference_number,vendor,unit,qty_requested,status,requested_by,issue_note,issue_reported_by,issue_reported_at")
+      .select("id,item_name,reference_number,vendor,unit,qty_requested,qty_actual_ordered,qty_actual_received,status,requested_by,issue_note,issue_reported_by,issue_reported_at")
       .eq("id", orderId)
       .maybeSingle();
     if (orderError) throw orderError;
@@ -167,7 +191,7 @@ export async function POST(request: Request) {
       })
       .eq("id", order.id)
       .eq("status", previousStatus)
-      .select("id,item_name,reference_number,vendor,unit,qty_requested,status,requested_by,issue_note,issue_reported_by,issue_reported_at,issue_previous_status,issue_acknowledged_at,issue_acknowledged_by")
+      .select("id,item_name,reference_number,vendor,unit,qty_requested,qty_actual_ordered,qty_actual_received,status,requested_by,issue_note,issue_reported_by,issue_reported_at,issue_previous_status,issue_acknowledged_at,issue_acknowledged_by")
       .maybeSingle();
     if (updateError) throw updateError;
     if (!movedOrder) return NextResponse.json({ ok:false, error:"This order changed. Refresh and try again." }, { status:409 });
