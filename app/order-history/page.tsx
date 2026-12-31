@@ -74,6 +74,8 @@ type Order = {
 const deliveryStates = ["ORDERED", "BACKORDERED", "AWAITING"];
 const remainingOnOrder=(o:Order)=>Math.max(0,(o.qty_actual_ordered??o.qty_requested)-(o.qty_actual_received??0));
 const canReceiveIssue=(o:Order)=>!!o.item_id&&remainingOnOrder(o)>0&&deliveryStates.includes(o.status==="ISSUE"?(o.issue_previous_status||""):o.status);
+const isPartialDelivery=(o:Order)=> (o.qty_actual_received??0)>0 && remainingOnOrder(o)>0 && (deliveryStates.includes(o.status)||(o.status==="ISSUE"&&deliveryStates.includes(o.issue_previous_status||"")));
+const isOrderedDelivery=(o:Order)=>["ORDERED","AWAITING"].includes(o.status);
 function hasOutstandingDelivery(order: Order) {
   return deliveryStates.includes(order.status) && (order.qty_actual_received ?? 0) < (order.qty_actual_ordered ?? order.qty_requested);
 }
@@ -126,12 +128,14 @@ const CSS = `
   .tl-dot{position:absolute;left:-20px;top:14px;width:10px;height:10px;border-radius:50%;border:2px solid;}
   .tl-dot.PENDING{background:#162032;border-color:#f59e0b;}
   .tl-dot.ORDERED{background:#c8102e;border-color:#c8102e;}
+  .tl-dot.AWAITING{background:#f59e0b;border-color:#fcd34d;}
   .tl-dot.BACKORDERED{background:#ef4444;border-color:#ef4444;}
   .tl-dot.RECEIVED{background:#10b981;border-color:#10b981;}
   .tl-dot.ISSUE{background:#f97316;border-color:#f97316;}
   .tl-dot.CANCELLED{background:#64748b;border-color:#94a3b8;}
   .tl-card{background:#162032;border:1px solid #1e3a5f;border-radius:14px;padding:14px;}
   .tl-card.RECEIVED{border-color:rgba(16,185,129,0.3);}
+  .tl-card.AWAITING{border-color:rgba(245,158,11,.45);}
   .tl-card.BACKORDERED{border-color:rgba(239,68,68,0.3);}
   .tl-card.ISSUE{border-color:rgba(249,115,22,0.45);}
   .tl-card.CANCELLED{border-color:rgba(148,163,184,0.3);opacity:.82;}
@@ -556,7 +560,7 @@ export default function OrderHistoryPage() {
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState("ALL");
-  const [orderView, setOrderView] = useState<"ALL" | "ORDERS" | "ISSUES" | "NOTES" | "LATE" | "KAYA_UPDATES">("ORDERS");
+  const [orderView, setOrderView] = useState<"ALL" | "ORDERS" | "ISSUES" | "NOTES" | "LATE" | "PARTIAL" | "KAYA_UPDATES">("ORDERS");
   const [staffFilter, setStaffFilter] = useState("ALL");
   const [updatingOrderId, setUpdatingOrderId] = useState<string | null>(null);
   const [followUpId, setFollowUpId] = useState<string | null>(null);
@@ -649,7 +653,7 @@ export default function OrderHistoryPage() {
           if (error) { setLoading(false); return; }
           const rows=new Map<string,Order>((data as Order[] ?? []).map(row=>[row.id,row] as const));
           for(let offset=0;;offset+=500){
-            const page=await supabase.from("order_requests").select("*").in("status",deliveryStates).order("id").range(offset,offset+499);
+            const page=await supabase.from("order_requests").select("*").in("status",[...deliveryStates,"ISSUE"]).order("id").range(offset,offset+499);
             if(version!==historyVersion.current)return;
             if(page.error){setLoading(false);return;}
             for(const row of page.data as Order[])rows.set(row.id,row);
@@ -702,8 +706,8 @@ export default function OrderHistoryPage() {
 
   const filtered = useMemo(() => {
     const activeStatuses = ["PENDING", "ORDERED", "BACKORDERED", "AWAITING"];
-    let list = orderView === "LATE" ? followUpOrders : statusFilter !== "ALL"
-      ? orders.filter(o => o.status === statusFilter)
+    let list = orderView === "PARTIAL" ? orders.filter(isPartialDelivery) : orderView === "LATE" ? followUpOrders : statusFilter !== "ALL"
+      ? orders.filter(o => statusFilter==="ORDERED"?isOrderedDelivery(o):o.status === statusFilter)
       : orderView === "ALL"
         ? orders
         : orderView === "ISSUES"
@@ -733,7 +737,8 @@ export default function OrderHistoryPage() {
   const totalOrders = orders.length;
   const totalReceived = orders.filter(o => o.status === "RECEIVED").length;
   const totalPending = orders.filter(o => o.status === "PENDING").length;
-  const totalOrdered = orders.filter(o => o.status === "ORDERED").length;
+  const totalOrdered = orders.filter(isOrderedDelivery).length;
+  const totalPartial = orders.filter(isPartialDelivery).length;
   const totalBackordered = orders.filter(o => o.status === "BACKORDERED").length;
   const totalCancelled = orders.filter(o => o.status === "CANCELLED").length;
   const totalIssues = orders.filter(o => o.status === "ISSUE").length;
@@ -750,6 +755,7 @@ export default function OrderHistoryPage() {
   function getBadgeClass(status: string) {
     if (status === "PENDING") return "badge badge-pending";
     if (status === "ORDERED") return "badge badge-ordered";
+    if (status === "AWAITING") return "badge badge-pending";
     if (status === "BACKORDERED") return "badge badge-backordered";
     if (status === "ISSUE") return "badge badge-issue";
     if (status === "CANCELLED") return "badge badge-cancelled";
@@ -817,18 +823,23 @@ export default function OrderHistoryPage() {
       return;
     }
     if (!validateReceiptProblem()) return;
-    if (!confirm(`Add ${qty} of "${receivingOrder.item_name}" to Main Sterile Supply and mark this order received?`)) return;
+    const remaining=remainingOnOrder(receivingOrder);
+    if(qty>remaining){alert(`Only ${remaining} ${receivingOrder.unit||"units"} remain on this order. Verify the shipment.`);return;}
+    const complete=qty===remaining;
+    if (!confirm(`Add ${qty} of "${receivingOrder.item_name}" to Main Sterile Supply? ${complete?"This completes the order.":`${remaining-qty} ${receivingOrder.unit||"units"} will remain outstanding.`}`)) return;
 
     setReceiveSaving(true);
     try {
       const { data: { session } } = await supabase.auth.getSession();
       const staff = session?.user?.user_metadata?.full_name || session?.user?.email || "Administrator";
+      const {data:current,error:currentError}=await supabase.from("order_requests").select("*").eq("id",receivingOrder.id).single();
+      if(currentError||!current||current.status!==receivingOrder.status||remainingOnOrder(current as Order)!==remaining)throw new Error("Order changed since opening this form. Close and reopen it before receiving.");
       const { data, error } = await supabase.rpc("receive_order_with_pricing_and_exception", {
         p_order_id: receivingOrder.id,
         p_qty: qty,
-        p_complete: true,
+        p_complete: complete,
         p_staff: staff,
-        p_partial_note: null,
+        p_partial_note: complete?null:"Partial delivery; outstanding quantity remains open.",
         p_package_price: packagePrice,
         p_units_per_package: packagePrice === null ? null : packageQty,
         p_vendor: packagePrice === null ? null : receivingOrder.vendor || null,
@@ -848,13 +859,13 @@ export default function OrderHistoryPage() {
         ...pricedOrder,
         status: result.status,
         qty_actual_received: result.total_received,
-        received_at: receivedAt,
+        received_at: result.status==="RECEIVED"?receivedAt:null,
         received_by: staff,
         ...receiptUpdate,
       } : row));
       const previousOnHand = result.inventory_on_hand - qty;
       setReceivingOrder(null);
-      alert(`Inventory updated: ${previousOnHand} previously on hand + ${qty} received = ${result.inventory_on_hand} now in Main Sterile Supply.`);
+      alert(`Inventory updated: ${previousOnHand} previously on hand + ${qty} received = ${result.inventory_on_hand} now in Main Sterile Supply.${result.status==="AWAITING"?" Remaining quantity stays in Partial Deliveries.":""}`);
     } catch (error) {
       alert(`Could not receive this order: ${error instanceof Error ? error.message : "Unknown error"}`);
     } finally {
@@ -1005,6 +1016,10 @@ export default function OrderHistoryPage() {
     if (!validateReceiptProblem()) return;
     const alreadyReceived = receivedOnlyOrder.qty_actual_received || 0;
     const totalReceived = alreadyReceived + qtyThisDelivery;
+    const remaining=remainingOnOrder(receivedOnlyOrder);
+    if(qtyThisDelivery>remaining){alert(`Only ${remaining} ${receivedOnlyOrder.unit||"units"} remain on this order.`);return;}
+    const complete=qtyThisDelivery===remaining;
+    const nextStatus=complete?"RECEIVED":"AWAITING";
     if (!confirm(`Record ${qtyThisDelivery} of "${receivedOnlyOrder.item_name}" as received on the order only?
 
 This does NOT add ${qtyThisDelivery} to the inventory count. Use “Add to Inventory & Receive” if the on-hand number should increase.`)) return;
@@ -1015,22 +1030,24 @@ This does NOT add ${qtyThisDelivery} to the inventory count. Use “Add to Inven
       const { data: { session } } = await supabase.auth.getSession();
       const staff = session?.user?.user_metadata?.full_name || session?.user?.email || "Administrator";
       const receiptUpdate = receiptProblemUpdate(staff, receivedAt);
-      const { data: saved, error } = await supabase
+      const receiptQuery = supabase
         .from("order_requests")
         .update({
-          status: "RECEIVED",
+          status: nextStatus,
           qty_actual_received: totalReceived,
           invoice_unit_price: invoicePrice,
-          received_at: receivedAt,
+          received_at: complete?receivedAt:null,
+          partial_note: complete?null:"Partial delivery recorded without inventory change; outstanding quantity remains open.",
           received_by: staff,
           ...receiptUpdate,
         })
-        .eq("id", receivedOnlyOrder.id)
-        .select("*")
-        .single();
+        .eq("id", receivedOnlyOrder.id).eq("status",receivedOnlyOrder.status);
+      const sameQty=receivedOnlyOrder.qty_actual_received==null?receiptQuery.is("qty_actual_received",null):receiptQuery.eq("qty_actual_received",receivedOnlyOrder.qty_actual_received);
+      const sameOrdered=receivedOnlyOrder.qty_actual_ordered==null?sameQty.is("qty_actual_ordered",null):sameQty.eq("qty_actual_ordered",receivedOnlyOrder.qty_actual_ordered);
+      const {data:saved,error}=await sameOrdered.eq("qty_requested",receivedOnlyOrder.qty_requested).select("*").single();
 
       if (error) throw error;
-      if (!saved || saved.status !== "RECEIVED" || Number(saved.qty_actual_received) !== totalReceived) {
+      if (!saved || saved.status !== nextStatus || Number(saved.qty_actual_received) !== totalReceived) {
         throw new Error("The saved receipt could not be verified.");
       }
 
@@ -1053,7 +1070,7 @@ This does NOT add ${qtyThisDelivery} to the inventory count. Use “Add to Inven
           : row
       ));
       setReceivedOnlyOrder(null);
-      alert(`✅ Order receipt verified: ${qtyThisDelivery} received this delivery. Inventory on-hand was not changed.`);
+      alert(`✅ Order receipt verified: ${qtyThisDelivery} received this delivery. Inventory on-hand was not changed.${complete?"":` ${remaining-qtyThisDelivery} ${receivedOnlyOrder.unit||"units"} remain in Partial Deliveries.`}`);
     } catch (error) {
       alert(`Could not mark this order received: ${error instanceof Error ? error.message : "Unknown error"}`);
     } finally {
@@ -1400,7 +1417,7 @@ This does NOT add ${qtyThisDelivery} to the inventory count. Use “Add to Inven
                   </>
                 )}
                 {renderReceiptProblemFields()}
-                <div style={{fontSize:11,color:"#64748b",lineHeight:1.5,marginBottom:14}}>This adds the amount to the existing Main Sterile Supply count and marks this order received. It does not replace the old count.</div>
+                <div style={{fontSize:11,color:"#64748b",lineHeight:1.5,marginBottom:14}}>This adds only the amount entered to Main Sterile Supply. The order remains open in Partial Deliveries until all ordered units are received.</div>
                 <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:9}}>
                   <button type="button" className="received-only-btn" style={{background:"#334155"}} disabled={receiveSaving} onClick={()=>setReceivingOrder(null)}>Cancel</button>
                   <button type="button" className="receive-btn" disabled={receiveSaving} onClick={addReceivedInventory}>{receiveSaving ? "Adding…" : "Add & Receive"}</button>
@@ -1437,7 +1454,7 @@ This does NOT add ${qtyThisDelivery} to the inventory count. Use “Add to Inven
                 <label htmlFor="receipt-only-price" style={{display:"block",fontSize:11,fontWeight:800,color:"#94a3b8",marginBottom:5}}>INVOICE PRICE PER RECEIVED COUNT UNIT ($)</label>
                 <input id="receipt-only-price" className="inp" type="number" min=".0001" step=".0001" value={receivedOnlyPrice} onChange={event=>setReceivedOnlyPrice(event.target.value)} placeholder="Optional — otherwise uses ordered price estimate" style={{width:"100%",marginBottom:12}} />
                 {renderReceiptProblemFields()}
-                <div style={{fontSize:11,color:"#fcd34d",background:"rgba(245,158,11,.08)",border:"1px solid rgba(245,158,11,.2)",borderRadius:8,padding:"8px 10px",lineHeight:1.5,marginBottom:14}}>This closes the order and records the delivery amount. It does NOT increase the on-hand inventory number.</div>
+                <div style={{fontSize:11,color:"#fcd34d",background:"rgba(245,158,11,.08)",border:"1px solid rgba(245,158,11,.2)",borderRadius:8,padding:"8px 10px",lineHeight:1.5,marginBottom:14}}>This records only the delivery amount. Any missing quantity stays in Partial Deliveries. It does NOT increase the on-hand inventory number.</div>
                 <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:9}}>
                   <button type="button" className="received-only-btn" style={{background:"#334155"}} disabled={receivedOnlySaving} onClick={()=>setReceivedOnlyOrder(null)}>Cancel</button>
                   <button type="button" className="received-only-btn" disabled={receivedOnlySaving} onClick={saveReceivedOnly}>{receivedOnlySaving ? "Saving…" : "Save Receipt Only"}</button>
@@ -1525,11 +1542,13 @@ This does NOT add ${qtyThisDelivery} to the inventory count. Use “Add to Inven
           <div className="view-tabs">
             <button type="button" className={`view-tab ${orderView==="LATE"?"issue-active":""}`} onClick={()=>{setOrderView("LATE");setStatusFilter("ALL");}}>Needs Follow-Up ({followUpOrders.length})</button>
             <button type="button" className={`view-tab ${orderView === "ORDERS" && statusFilter === "ALL" ? "active" : ""}`} onClick={()=>{setOrderView("ORDERS");setStatusFilter("ALL");}}>📋 Active ({totalActiveOrders})</button>
+            <button type="button" className={`view-tab ${orderView==="PARTIAL"?"note-active":""}`} style={{gridColumn:"1/-1"}} aria-pressed={orderView==="PARTIAL"} onClick={()=>{setOrderView("PARTIAL");setStatusFilter("ALL");}}>📦 Partial Deliveries ({totalPartial})</button>
             <button type="button" className={`view-tab ${orderView === "NOTES" ? "note-active" : ""}`} onClick={()=>{setOrderView("NOTES");setStatusFilter("ALL");}}>📝 Notes ({totalActiveNotes})</button>
             <button type="button" className={`view-tab ${orderView === "ISSUES" ? "issue-active" : ""}`} onClick={()=>{setOrderView("ISSUES");setStatusFilter("ALL");}}>⚠️ Issues ({totalIssues})</button>
           </div>
 
           {isKaya===false&&!isAndrea&&<button type="button" className={`view-tab ${orderView==="KAYA_UPDATES"?"active":""}`} aria-pressed={orderView==="KAYA_UPDATES"} onClick={()=>setOrderView("KAYA_UPDATES")}>Kaya Updates</button>}
+          {orderView==="PARTIAL"&&<p style={{color:"#fcd34d",fontSize:13}}>Orders with some stock received and a quantity still outstanding. Receive only the remaining delivery; no new order is needed.</p>}
           {orderView==="LATE" && <p>Only actual manual or automatic delivery follow-ups appear here. Automatic follow-ups are sent after five weekdays without delivery or an update, after any expected delivery date. Waiting for Kaya to acknowledge appears first; acknowledged follow-ups stay until received. Newly ordered items and bulk Pending reminders do not appear.</p>}
           <div className="controls">
             <input value={search} onChange={e => setSearch(e.target.value)} placeholder="Search item, vendor, staff…" className="inp" />
@@ -1567,7 +1586,7 @@ This does NOT add ${qtyThisDelivery} to the inventory count. Use “Add to Inven
                   <div className={"tl-card " + order.status}>
                     <div style={{ display:"flex", alignItems:"flex-start", justifyContent:"space-between", gap:8, marginBottom:6 }}>
                       <div className="tl-name">{order.item_name}</div>
-                      <span className={getBadgeClass(order.status)}>{order.status}</span>
+                      <span className={getBadgeClass(order.status)}>{order.status==="AWAITING"?(isPartialDelivery(order)?"PARTIALLY RECEIVED":"AWAITING DELIVERY"):order.status}</span>
                     </div>
                     <div className="tl-ref">Reference #: {order.reference_number || "Not set"}</div>
                     <div className="tl-meta">
@@ -1577,11 +1596,12 @@ This does NOT add ${qtyThisDelivery} to the inventory count. Use “Add to Inven
                       {order.qty_actual_ordered && (
                         <span style={{ color:"#fcd34d" }}> · Qty Ordered: <strong>{order.qty_actual_ordered}</strong></span>
                       )}
-                      {order.status==="ISSUE"&&<span style={{color:"#fdba74"}}> · Outstanding: <strong>{remainingOnOrder(order)} {order.unit}</strong></span>}
+                      {(deliveryStates.includes(order.status)||order.status==="ISSUE")&&remainingOnOrder(order)>0&&<span style={{color:"#fdba74"}}> · Outstanding: <strong>{remainingOnOrder(order)} {order.unit}</strong></span>}
                       {order.qty_actual_received && (
                         <span style={{ color:"#6ee7b7" }}> · Received: <strong>{order.qty_actual_received}</strong></span>
                       )}
                     </div>
+                    {isPartialDelivery(order)&&<div style={{marginTop:10,padding:"10px 12px",border:"1px solid rgba(245,158,11,.4)",borderRadius:9,background:"rgba(245,158,11,.09)",color:"#fde68a",fontSize:14}}><strong>{remainingOnOrder(order)} {order.unit||"units"} still missing</strong><div style={{fontSize:12,marginTop:4}}>{order.qty_actual_received} of {order.qty_actual_ordered??order.qty_requested} received. Original order remains open.</div></div>}
                     <div style={{fontSize:12,color:"#cbd5e1",marginTop:8,lineHeight:1.6}}>
                       Requested estimate: {order.requested_total != null ? `$${Number(order.requested_total).toFixed(2)}` : "Cost unknown"} · Ordered: {order.ordered_total != null ? `$${Number(order.ordered_total).toFixed(2)}` : "Cost unknown"}<br />
                       Received cost recorded: ${Number(order.received_spend || 0).toFixed(2)}{Number(order.received_estimated_qty)>0 ? " (includes ordered-price estimates)" : ""}{Number(order.received_unpriced_qty)>0 ? ` · ${order.received_unpriced_qty} received units have unknown cost` : ""}
