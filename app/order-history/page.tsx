@@ -1548,8 +1548,8 @@ This does NOT add ${qtyThisDelivery} to the inventory count. Use “Add to Inven
           </div>
 
           {isKaya===false&&!isAndrea&&<button type="button" className={`view-tab ${orderView==="KAYA_UPDATES"?"active":""}`} aria-pressed={orderView==="KAYA_UPDATES"} onClick={()=>setOrderView("KAYA_UPDATES")}>Kaya Updates</button>}
-          {orderView==="PARTIAL"&&<p style={{color:"#fcd34d",fontSize:13}}>Orders with some stock received and a quantity still outstanding. Receive only the remaining delivery; no new order is needed.</p>}
-          {orderView==="LATE" && <p>Only actual manual or automatic delivery follow-ups appear here. Automatic follow-ups are sent after five weekdays without delivery or an update, after any expected delivery date. Waiting for Kaya to acknowledge appears first; acknowledged follow-ups stay until received. Newly ordered items and bulk Pending reminders do not appear.</p>}
+          {orderView==="PARTIAL"&&<p style={{color:"#fcd34d",fontSize:13}}>Orders with some stock received and a quantity still outstanding. Newly partial deliveries are included in Kaya’s next weekday follow-up email if still missing. Receive only the remaining delivery; no new order is needed.</p>}
+          {orderView==="LATE" && <p>Only actual manual or automatic delivery follow-ups appear here. New partial deliveries are included in the next weekday morning follow-up if still outstanding. Other automatic follow-ups are sent after five weekdays without delivery or an update, after any expected delivery date. Waiting for Kaya to acknowledge appears first; acknowledged follow-ups stay until received. Newly ordered items and bulk Pending reminders do not appear.</p>}
           <div className="controls">
             <input value={search} onChange={e => setSearch(e.target.value)} placeholder="Search item, vendor, staff…" className="inp" />
             <select value={staffFilter} onChange={e => setStaffFilter(e.target.value)} className="inp inp-sel">
