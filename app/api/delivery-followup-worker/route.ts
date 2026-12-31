@@ -5,7 +5,7 @@ import { ORDERING_EMAIL } from "@/lib/ordering-contact";
 export const dynamic = "force-dynamic";
 export const maxDuration = 30;
 
-type Item = { id: string; item_name: string; reference_number: string | null; vendor: string | null; po_number: string | null; outstanding: number; unit: string | null; confirmed_at: string; expected_delivery_date: string | null; reminder: boolean };
+type Item = { id: string; item_name: string; reference_number: string | null; vendor: string | null; po_number: string | null; outstanding: number; unit: string | null; confirmed_at: string; expected_delivery_date: string | null; reminder: boolean; partial_delivery?: boolean; received?: number; ordered?: number };
 type Batch = { id: string; items: Item[] };
 const app = "https://nextjs-with-supabase-gamma-rosy.vercel.app";
 const day = (value: string) => new Date(value).toLocaleDateString("en-US", {timeZone:"America/Chicago"});
@@ -23,14 +23,15 @@ export async function POST(req: Request) {
   try {
     const text = [
       "Hi Kaya,",
-      "These supply orders still have outstanding quantities and haven't had a delivery or new update for at least five weekdays. Please check their current status.",
+      "These supply orders have newly reported partial deliveries or have gone at least five weekdays without delivery or an update. Please check their current status.",
       ...batch.items.map(item => [
-        item.item_name + (item.reminder ? " (reminder — awaiting response)" : " (new automatic follow-up)"),
+        item.item_name + (item.partial_delivery ? " (partial delivery — missing quantity)" : item.reminder ? " (reminder — awaiting response)" : " (new automatic follow-up)"),
         "Reference: " + (item.reference_number || "—") + " | PO: " + (item.po_number || "—") + " | Vendor: " + (item.vendor || "—"),
         "Ordered: " + day(item.confirmed_at) + " | Still outstanding: " + item.outstanding + " " + (item.unit || ""),
+        ...(item.partial_delivery && item.ordered!=null && item.received!=null ? ["Received: "+item.received+" of "+item.ordered+" "+(item.unit||"")] : []),
         ...(item.expected_delivery_date ? ["Previous expected date: " + item.expected_delivery_date] : []),
       ].join("\n")),
-      "Please open Order History > Needs Follow-Up and use Acknowledge & Add Note to reply with the shipping/backorder status, quantity shipping, and estimated delivery date.",
+      "Please open Order History > Partial Deliveries or Needs Follow-Up and add a vendor/shipping update with the outstanding quantity, status, and estimated delivery date. These are follow-ups, not new purchase orders.",
       app + "/order-history",
       "Thank you! — ASC Inventory automatic follow-up"
     ].join("\n\n");
