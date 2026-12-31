@@ -16,7 +16,7 @@ export async function GET(req:Request){
  const expected=Buffer.from("Bearer "+(token||""));
  if(!token||actual.length!==expected.length||!timingSafeEqual(actual,expected))return NextResponse.json({ok:false},{status:401});
  try{
-  const today=chicagoDate(),limit=new Date(Date.parse(today)+30*86400000).toISOString().slice(0,10);
+  const today=chicagoDate(),limit=new Date(Date.parse(today)+90*86400000).toISOString().slice(0,10);
   const role=await db.from("app_user_roles").select("role").eq("user_id",owner).eq("role","admin").maybeSingle();
   if(role.error||!role.data)throw new Error("Owner role unavailable");
   const subs=await db.from("push_subscriptions").select("id,endpoint,p256dh,auth").eq("user_id",owner);
@@ -27,9 +27,9 @@ export async function GET(req:Request){
    if(r.error)throw r.error;
    lots.push(...(r.data as unknown as Lot[]));if(r.data.length<500)break;
   }
-  const due=lots.map(l=>{const days=Math.round((Date.parse(l.expires_on)-Date.parse(today))/86400000);return {...l,days,stage:days<=0?"expired":days<=7?"7":"30"};});
+  const due=lots.map(l=>{const days=Math.round((Date.parse(l.expires_on)-Date.parse(today))/86400000);return {...l,days,stage:days<=0?"expired":days<=7?"7":days<=30?"30":days<=60?"60":"90"};});
   const custom:{id:string;name:string;expires_on:string;days:number;stage:string}[]=[];
-  for(let from=0;;from+=500){const r=await db.from("asc_custom_boxes").select("id,name,expires_on").eq("status","READY").lte("expires_on",limit).order("expires_on").order("id").range(from,from+499);if(r.error)throw r.error;for(const b of r.data){const days=Math.round((Date.parse(b.expires_on)-Date.parse(today))/86400000);custom.push({...b,days,stage:days<=0?"expired":days<=7?"7":"30"});}if(r.data.length<500)break;}
+  for(let from=0;;from+=500){const r=await db.from("asc_custom_boxes").select("id,name,expires_on").eq("status","READY").lte("expires_on",limit).order("expires_on").order("id").range(from,from+499);if(r.error)throw r.error;for(const b of r.data){const days=Math.round((Date.parse(b.expires_on)-Date.parse(today))/86400000);custom.push({...b,days,stage:days<=0?"expired":days<=7?"7":days<=30?"30":days<=60?"60":"90"});}if(r.data.length<500)break;}
   if((!due.length&&!custom.length)||!subs.data.length)return NextResponse.json({ok:true,due:due.length,custom_due:custom.length,devices:subs.data.length,sent:0});
   const publicKey=process.env.NEXT_PUBLIC_VAPID_PUBLIC_KEY,privateKey=process.env.VAPID_PRIVATE_KEY,subject=process.env.VAPID_SUBJECT||"mailto:hogstud800@gmail.com";
   if(!publicKey||!privateKey)throw new Error("Push credentials missing");
@@ -46,7 +46,7 @@ export async function GET(req:Request){
    const dateText=first.days<0?"expired":first.days===0?"expires today":first.days+" days left";
    const body=(String(item.name||"Supply")+" · "+first.remaining+" "+unit(item.unit)+" · "+dateText+" · "+String(area.name||"")).slice(0,220)+(fresh.length>1?" · +"+(fresh.length-1)+" more lot(s)":"")+". Review expiration list.";
    try{
-    await webpush.sendNotification({endpoint:sub.endpoint,keys:{p256dh:sub.p256dh,auth:sub.auth}},JSON.stringify({title:fresh.some(x=>x.days<=0)?"ASC Inventory: expiration action needed":fresh.some(x=>x.days<=7)?"ASC Inventory: expires within 7 days":"ASC Inventory: expires within 30 days",body,url:"/supply-scan?expiration=1#expiration-stock",tag:"asc-expiration-alert"}),{vapidDetails:{subject,publicKey,privateKey},TTL:86400,timeout:5000});
+    await webpush.sendNotification({endpoint:sub.endpoint,keys:{p256dh:sub.p256dh,auth:sub.auth}},JSON.stringify({title:fresh.some(x=>x.days<=0)?"ASC Inventory: expiration action needed":"ASC Inventory: expires within "+first.stage+" days",body,url:"/supply-scan?expiration=1#expiration-stock",tag:"asc-expiration-alert"}),{vapidDetails:{subject,publicKey,privateKey},TTL:86400,timeout:5000});
     // Record only successful push deliveries; failures retry on the next daily run.
     const deliveries:Delivery[]=fresh.map(x=>({subscription_id:sub.id,lot_id:x.id,expires_on:x.expires_on,stage:x.stage}));
     for(let j=0;j<deliveries.length;j+=500){const r=await db.from("asc_expiration_alert_deliveries").upsert(deliveries.slice(j,j+500),{onConflict:"subscription_id,lot_id,expires_on,stage",ignoreDuplicates:true});if(r.error)throw r.error;}
